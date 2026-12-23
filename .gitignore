@@ -1,0 +1,16 @@
+# Dependencies & Build
+node_modules/
+dist/
+build/
+coverage/
+*.tsbuildinfo
+
+# Secrets & Runtime Node Files
+.env
+.env.*
+!.env.example
+*.cookie
+*.pem
+*.key
+support-bundle-*.json
+support-bundle-*.zip
