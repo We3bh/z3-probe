@@ -1,0 +1,20 @@
+# HELP zebra_state_tip_height Current best chain tip block height
+# TYPE zebra_state_tip_height gauge
+zebra_state_tip_height 120 1734740000000
+# HELP zebra_sync_percent Estimated blockchain synchronization percentage
+# TYPE zebra_sync_percent gauge
+zebra_sync_percent 100 1734740000000
+# HELP zebra_network_peers_connected Number of connected peer connections
+# TYPE zebra_network_peers_connected gauge
+zebra_network_peers_connected 4
+# HELP zebra_mempool_transactions Current number of transactions in the mempool
+# TYPE zebra_mempool_transactions gauge
+zebra_mempool_transactions 2 1734740000000
+# HELP zebra_state_pool_value_zat Total pool value in zatoshis
+# TYPE zebra_state_pool_value_zat gauge
+zebra_state_pool_value_zat{pool="transparent"} 75000000000 1734740000000
+zebra_state_pool_value_zat{pool="orchard"} 0
+# HELP zebra_rpc_requests_total Total read-only RPC requests served
+# TYPE zebra_rpc_requests_total counter
+zebra_rpc_requests_total{method="getblockchaininfo",status="ok"} 42 1734740000000
+zebra_rpc_errors_total 0

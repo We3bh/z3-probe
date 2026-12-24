@@ -1,0 +1,46 @@
+{
+  "_meta": {
+    "service": "zaino",
+    "network": "regtest",
+    "grpcPort": 28137,
+    "rpcPort": 28237,
+    "sanitized": true
+  },
+  "grpc": {
+    "GetLightdInfo": {
+      "version": "0.3.0",
+      "vendor": "Zaino (Zingolabs)",
+      "taddrSupport": true,
+      "chainName": "regtest",
+      "saplingActivationHeight": 1,
+      "consensusBranchId": "c8e71055",
+      "blockHeight": 120,
+      "gitCommit": "0000000000000000000000000000000000000000",
+      "branch": "main",
+      "buildDate": "2026-01-01",
+      "buildUser": "z3-ci",
+      "estimatedHeight": 120,
+      "zcashdBuild": "v6.2.0",
+      "zcashdSubversion": "/Zebra:7.0.0/"
+    },
+    "GetLatestBlock": {
+      "height": 120,
+      "hash": "0000000000000000000000000000000000000000000000000000000000000120"
+    },
+    "GetLatestBlockZeroHeight": {
+      "height": 0,
+      "hash": ""
+    }
+  },
+  "rpc": {
+    "getblockchaininfo": {
+      "jsonrpc": "2.0",
+      "id": "z3-probe",
+      "result": {
+        "chain": "regtest",
+        "blocks": 120,
+        "headers": 120
+      }
+    }
+  }
+}

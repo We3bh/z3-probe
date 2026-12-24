@@ -1,0 +1,45 @@
+{
+  "_meta": {
+    "service": "zallet",
+    "network": "regtest",
+    "rpcPort": 50232,
+    "sanitized": true
+  },
+  "rpc": {
+    "getwalletstatus": {
+      "jsonrpc": "2.0",
+      "id": "z3-probe",
+      "result": {
+        "version": "0.1.0-beta.3",
+        "synced_height": 120,
+        "chain_tip_height": 120,
+        "syncing": false
+      }
+    },
+    "getwalletstatusSyncing": {
+      "jsonrpc": "2.0",
+      "id": "z3-probe",
+      "result": {
+        "version": "0.1.0-beta.3",
+        "synced_height": 85,
+        "chain_tip_height": 120,
+        "syncing": true
+      }
+    },
+    "getinfoUnsupported": {
+      "jsonrpc": "2.0",
+      "id": "z3-probe",
+      "error": {
+        "code": -32601,
+        "message": "Method not found"
+      }
+    }
+  },
+  "httpUnauthorized": {
+    "status": 401,
+    "headers": {
+      "www-authenticate": "Basic realm=\"zallet\""
+    },
+    "body": "Unauthorized"
+  }
+}

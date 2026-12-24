@@ -1,0 +1,80 @@
+{
+  "_meta": {
+    "service": "zebra",
+    "network": "regtest",
+    "sanitized": true
+  },
+  "httpHealth": {
+    "healthy": {
+      "status": 200,
+      "body": "ok"
+    },
+    "ready": {
+      "status": 200,
+      "body": "ok"
+    },
+    "readySyncing": {
+      "status": 503,
+      "body": "not ready"
+    }
+  },
+  "rpc": {
+    "getblockchaininfo": {
+      "jsonrpc": "2.0",
+      "id": "z3-probe",
+      "result": {
+        "chain": "Regtest",
+        "blocks": 120,
+        "headers": 120,
+        "bestblockhash": "0000000000000000000000000000000000000000000000000000000000000120",
+        "difficulty": 1,
+        "verificationprogress": 1,
+        "estimatedheight": 120,
+        "chainwork": "00000000000000000000000000000000000000000000000000000000000000f2",
+        "size_on_disk": 131072,
+        "commitments": 0,
+        "valuePools": [
+          { "id": "transparent", "monitored": true, "chainValue": 750, "chainValueZat": 75000000000 },
+          { "id": "sprout", "monitored": true, "chainValue": 0, "chainValueZat": 0 },
+          { "id": "sapling", "monitored": true, "chainValue": 0, "chainValueZat": 0 },
+          { "id": "orchard", "monitored": true, "chainValue": 0, "chainValueZat": 0 },
+          { "id": "lockbox", "monitored": true, "chainValue": 0, "chainValueZat": 0 }
+        ],
+        "consensus": {
+          "chaintip": "c8e71055",
+          "nextblock": "c8e71055"
+        }
+      }
+    },
+    "getnetworkinfo": {
+      "jsonrpc": "2.0",
+      "id": "z3-probe",
+      "result": {
+        "version": 1070000,
+        "subversion": "/Zebra:7.0.0/",
+        "protocolversion": 170130,
+        "localservices": "0000000000000001",
+        "timeoffset": 0,
+        "connections": 4,
+        "networks": [],
+        "relayfee": 0.00001,
+        "warnings": ""
+      }
+    },
+    "getmempoolinfo": {
+      "jsonrpc": "2.0",
+      "id": "z3-probe",
+      "result": {
+        "size": 2,
+        "bytes": 4628,
+        "usage": 5120,
+        "fullyNotified": true
+      }
+    },
+    "getblockcount": {
+      "jsonrpc": "2.0",
+      "id": "z3-probe",
+      "result": 120
+    }
+  }
+}
