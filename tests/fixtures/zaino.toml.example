@@ -1,0 +1,37 @@
+# SYNTHETIC TEST-ONLY FIXTURE — NOT REAL KEYS OR CREDENTIALS
+# Zaino configuration example for z3-probe BundleSanitizer corpus tests
+
+network = "Mainnet"
+grpc_listen_address = "127.0.0.1:8137"
+json_rpc_listen_address = "127.0.0.1:8237"
+zaino_db_path = "/var/lib/zaino/db"
+
+validator_rpc_address = "127.0.0.1:8232"
+validator_cookie_path = "/var/run/auth/.cookie"
+
+[grpc_settings]
+listen_address = "127.0.0.1:8137"
+loopback_v6 = "[::1]:8137"
+
+[grpc_settings.tls]
+enable_tls = true
+cert_path = "/etc/z3/certs/zaino-grpc.crt"
+key_path = "/etc/z3/certs/zaino-grpc.key"
+# -----BEGIN PRIVATE KEY-----
+# MIIBVQIBADANBgkqhkiG9w0BAQEFAASCAT8wggE7AgEAAkEAsyntheticTestOnlyKey
+# -----END PRIVATE KEY-----
+
+[validator_settings]
+validator_grpc_listen_address = "127.0.0.1:8233"
+validator_jsonrpc_listen_address = "http://zaino_svc:syntheticZainoRpcPass02@198.51.100.19:8232"
+validator_cookie_path = "/var/run/auth/.cookie"
+validator_cookie = "__cookie__:zainoSyntheticCookieToken02"
+validator_user = "zaino_validator_op"
+validator_password = "synthetic zaino validator phrase"
+auth_token = "synthetic_zaino_bearer_token_02"
+# Authorization: Bearer syntheticZainoHeaderToken02
+
+[network]
+peer_v4 = "198.51.100.19:8233"
+peer_v6 = "[2001:db8:100::19]:8137"
+onion_mirror = "zainosynthetic333333333333333333333333333333333333333333.onion:8137"

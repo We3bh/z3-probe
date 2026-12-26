@@ -1,0 +1,52 @@
+# SYNTHETIC TEST-ONLY FIXTURE — NOT REAL KEYS OR CREDENTIALS
+# Zallet configuration example for z3-probe BundleSanitizer corpus tests
+
+[builder]
+network = "main"
+
+[database]
+path = "/var/lib/zallet/wallet.sqlite"
+max_connections = 8
+
+[encryption]
+identity_file = "/var/lib/zallet/identity.age"
+# Synthetic age identity & encryption parameters (test-only)
+age_identity = "AGE-SECRET-KEY-1EXAMPLE000000000000000000000000000000000000000000000000000"
+pwhash = "a1b2c3d4e5f60718$9f8e7d6c5b4a32109f8e7d6c5b4a32109f8e7d6c5b4a32109f8e7d6c5b4a3210"
+seed_fingerprint = "zip32seedfp1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq"
+recovery_mnemonic = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about"
+# -----BEGIN AGE ENCRYPTED FILE-----
+# YWdlLWVuY3J5cHRpb24ub3JnL3YxCi0+IFgyNTUxOSBzeW50aGV0aWNUZXN0T25seQ==
+# -----END AGE ENCRYPTED FILE-----
+
+[features]
+legacy_pool_seed_fingerprint = "zip32seedfp1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq"
+
+[indexer]
+validator_address = "http://z3_indexer:syntheticValidatorPass01@198.51.100.24:8232"
+validator_cookie_path = "/var/run/auth/.cookie"
+grpc_loopback = "[::1]:8137"
+
+[rpc]
+bind = ["127.0.0.1:28232"]
+allow_insecure_remote_bind = false
+cookie_path = "/var/run/auth/zallet.cookie"
+cookie_token = "__cookie__:zalletSyntheticCookieToken01"
+tls_cert = "/etc/z3/certs/zallet-rpc.crt"
+tls_key = "/etc/z3/certs/zallet-rpc.key"
+tor_proxy = "z3cockpitsynthetic22222222222222222222222222222222222222.onion:9050"
+
+[[rpc.auth]]
+user = "cockpit_reader"
+pwhash = "abcdef0123456789$9f8e7d6c5b4a32109f8e7d6c5b4a32109f8e7d6c5b4a3210"
+password = "correct horse battery staple"
+
+[[rpc.auth]]
+user = "ops_backup"
+pwhash = "$argon2id$v=19$m=65536,t=3,p=1$c3ludGhldGljc2FsdA$c3ludGhldGljaGFzaA"
+
+[external]
+notify = "/usr/local/bin/zallet-notify.sh %s"
+export_viewing_key = "uview1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq"
+primary_ua = "u1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq"
+peer_v6 = "[2001:db8:85a3::8a2e:370:7334]:8233"
