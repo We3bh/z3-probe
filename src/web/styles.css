@@ -1,0 +1,48 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "Inter Variable", ui-sans-serif, system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono Variable", ui-monospace, SFMono-Regular, Menlo, monospace;
+  --color-cockpit-bg: #09090b;
+  --color-cockpit-surface: #111115;
+  --color-cockpit-border: #23232b;
+  --color-zcash-amber: #f4b728;
+}
+
+@layer base {
+  html,
+  body {
+    background-color: #09090b;
+    color: #f4f4f5;
+    font-family: var(--font-sans);
+  }
+
+  code,
+  pre,
+  kbd,
+  .tabular-nums {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+/* Dark theme overrides for uPlot legend, cursor, and axes */
+.uplot {
+  font-family: var(--font-mono);
+}
+
+.u-legend {
+  font-size: 11px !important;
+  color: #d4d4d8 !important;
+  margin-top: 6px !important;
+  text-align: left !important;
+}
+
+.u-legend th {
+  font-weight: 600 !important;
+}
+
+.u-cursor-x,
+.u-cursor-y {
+  border-color: rgba(244, 183, 40, 0.45) !important;
+}
