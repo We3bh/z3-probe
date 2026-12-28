@@ -1,0 +1,23 @@
+# Synthetic Zallet configuration fixture for E2E sanitizer verification
+[builder]
+network = "main"
+
+[keystore]
+encryption_identity = "AGE-SECRET-KEY-1EXAMPLE000000000000000000000000000000000000000000000000000"
+
+[features]
+legacy_pool_seed_fingerprint = "zip32seedfp1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq"
+
+[rpc]
+bind = ["127.0.0.1:28232"]
+validator_address = "http://z3user:quotedpass123@198.51.100.24:8232"
+tor_proxy = "z3cockpitexampleaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.onion:9050"
+
+[[rpc.auth]]
+user = "cockpit_reader"
+pwhash = "abcdef0123456789$9f8e7d6c5b4a32109f8e7d6c5b4a32109f8e7d6c5b4a3210"
+password = "correct horse battery staple"
+
+[notes]
+viewing_key = "uview1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq"
+peer_v6 = "[2001:db8:85a3::8a2e:370:7334]:8233"

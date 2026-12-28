@@ -1,0 +1,12 @@
+# Synthetic Zaino configuration fixture for E2E sanitizer verification
+network = "Mainnet"
+grpc_listen_address = "127.0.0.1:8137"
+json_rpc_listen_address = "127.0.0.1:8237"
+
+[validator]
+validator_rpc_address = "127.0.0.1:8232"
+validator_cookie_path = "/var/run/auth/.cookie"
+validator_user = "zaino_validator"
+validator_password = "synthetic validator secret phrase"
+peer_endpoint = "203.0.113.19:8233"
+onion_mirror = "examplezaino22222222222222222222222222222222222222222222.onion:8137"

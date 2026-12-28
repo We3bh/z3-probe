@@ -1,0 +1,51 @@
+# Reverse proxy configuration for z3-probe public read-only Testnet portal
+# Enforces 256 KB body ceiling, strict offline CSP, zero server banner leakage, and unbuffered SSE.
+
+{
+	servers {
+		protocols h1 h2
+	}
+}
+
+{$DEMO_DOMAIN:localhost} {
+	request_body {
+		max_size 256KB
+	}
+
+	header {
+		Content-Security-Policy "default-src 'self'; connect-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; font-src 'self'; object-src 'none'; frame-ancestors 'none'"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "no-referrer"
+		Permissions-Policy "accelerometer=(), camera=(), geolocation=(), gyroscope=(), magnetometer=(), microphone=(), payment=(), usb=()"
+		Cross-Origin-Opener-Policy "same-origin"
+		Cross-Origin-Resource-Policy "same-origin"
+		-Server
+	}
+
+	encode zstd gzip
+
+	# Unbuffered SSE stream for real-time 5s Z3 telemetry ticks
+	@sse_stream {
+		method GET
+		path /api/v1/stream
+	}
+	handle @sse_stream {
+		reverse_proxy z3-probe:8088 {
+			flush_interval -1
+			header_up X-Forwarded-For {remote_host}
+			header_up X-Real-IP {remote_host}
+			transport http {
+				read_timeout 0
+			}
+		}
+	}
+
+	# Read-only API & bundled offline UI assets
+	handle {
+		reverse_proxy z3-probe:8088 {
+			header_up X-Forwarded-For {remote_host}
+			header_up X-Real-IP {remote_host}
+		}
+	}
+}

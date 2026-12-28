@@ -1,0 +1,171 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    name: Typecheck, Test, Build & License Checks
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run repository secret scan
+        run: npm run check:secrets
+
+      - name: Check dependency licenses (MIT / Apache-2.0 / OFL-1.1 permissive only)
+        run: npm run check:licenses
+
+      - name: Lint and format check (Biome)
+        run: |
+          npm run lint
+          npm run check:format
+
+      - name: Typecheck
+        run: |
+          npm run typecheck
+          npx tsc --noEmit --noUnusedLocals --noUnusedParameters
+
+      - name: Run Vitest suite
+        run: npm test
+
+      - name: Build web and server bundles and verify zero external URLs and <160 KB JS gzip budget in dist/web
+        run: |
+          npm run build
+          test -f dist/web/index.html
+          test -f dist/server/index.js
+          test -f dist/cli/index.js
+          scan_dist_web() {
+            node --input-type=module -e '
+              import fs from "node:fs";
+              import path from "node:path";
+              import zlib from "node:zlib";
+
+              const root = "dist/web";
+              const textExts = new Set([".html", ".js", ".mjs", ".css", ".svg", ".json", ".webmanifest"]);
+              const allowedJsHttps = [
+                /^https:\/\/react\.dev\/errors\/?$/,
+                /^https:\/\/json\.schemastore\.org\/sarif-2\.1\.0\.json$/,
+              ];
+              const allowedJsHttp = [
+                /^http:\/\/www\.w3\.org\/(2000\/svg|1999\/xhtml|1998\/Math\/MathML|1999\/xlink|XML\/1998\/namespace)\/?$/,
+                /^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?(\/|$)/,
+              ];
+              const bannedDomains = [
+                "fonts.googleapis.com",
+                "fonts.gstatic.com",
+                "unpkg.com",
+                "cdn.jsdelivr.net",
+                "cdnjs.cloudflare.com",
+                "googletagmanager.com",
+                "google-analytics.com",
+                "sentry.io",
+                "posthog.com",
+                "mixpanel.com",
+                "segment.com",
+              ];
+
+              function walk(dir) {
+                const out = [];
+                for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+                  const full = path.join(dir, entry.name);
+                  if (entry.isDirectory()) out.push(...walk(full));
+                  else out.push(full);
+                }
+                return out;
+              }
+
+              const violations = [];
+              let totalJsGzipBytes = 0;
+              for (const file of walk(root)) {
+                const ext = path.extname(file).toLowerCase();
+                if (ext === ".js" || ext === ".mjs") {
+                  const rawBuf = fs.readFileSync(file);
+                  const gzBytes = zlib.gzipSync(rawBuf, { level: 9 }).byteLength;
+                  totalJsGzipBytes += gzBytes;
+                  if (gzBytes >= 160 * 1024) {
+                    violations.push(`${file}: individual JS chunk gzip ${(gzBytes / 1024).toFixed(2)} KB exceeds 160 KB budget`);
+                  }
+                }
+                if (!textExts.has(ext)) continue;
+                const content = fs.readFileSync(file, "utf8");
+                const isJs = ext === ".js" || ext === ".mjs";
+
+                for (const domain of bannedDomains) {
+                  if (content.includes(domain)) {
+                    violations.push(`${file}: banned external CDN/telemetry domain "${domain}"`);
+                  }
+                }
+
+                if (ext === ".html") {
+                  for (const m of content.matchAll(/(?:src|href)\s*=\s*["'\'']\s*\/\/[^"'\''\s>]+/gi)) {
+                    violations.push(`${file}: protocol-relative external asset ${m[0]}`);
+                  }
+                }
+
+                if (ext === ".css") {
+                  for (const m of content.matchAll(/url\(\s*["'\'']?\s*(?:https?:)?\/\/[^)"'\''\s]+/gi)) {
+                    violations.push(`${file}: external CSS url() asset ${m[0]}`);
+                  }
+                  if (content.includes("data:font/")) {
+                    violations.push(`${file}: inlined data:font/ URI violates font-src self CSP`);
+                  }
+                }
+
+                const urlScanContent = ext === ".css"
+                  ? content.replace(/\/\*!\s*tailwindcss\s+v[0-9.]+\s*\|\s*MIT License\s*\|\s*https:\/\/tailwindcss\.com\s*\*\//g, "")
+                  : content;
+
+                for (const m of urlScanContent.matchAll(/https:\/\/[^\s"'\''`<>\\)}\]]+/gi)) {
+                  const url = m[0];
+                  if (!isJs || !allowedJsHttps.some((re) => re.test(url))) {
+                    violations.push(`${file}: disallowed https:// URL ${url}`);
+                  }
+                }
+
+                for (const m of urlScanContent.matchAll(/http:\/\/[^\s"'\''`<>\\)}\]]+/gi)) {
+                  const url = m[0];
+                  if (isJs && allowedJsHttp.some((re) => re.test(url))) continue;
+                  if (ext === ".svg" && /^http:\/\/www\.w3\.org\/2000\/svg\/?$/.test(url)) continue;
+                  violations.push(`${file}: disallowed external http:// URL ${url}`);
+                }
+              }
+
+              if (totalJsGzipBytes >= 175 * 1024) {
+                violations.push(`dist/web total JS gzip ${(totalJsGzipBytes / 1024).toFixed(2)} KB exceeds 175 KB budget`);
+              }
+
+              if (violations.length > 0) {
+                console.error("Zero-CDN / Zero-Telemetry / Bundle-Budget scan failed on dist/web:");
+                for (const v of violations) console.error(" - " + v);
+                process.exit(1);
+              }
+              console.log(`dist/web scan passed: 0 external https:// assets, total JS gzip ${(totalJsGzipBytes / 1024).toFixed(2)} KB < 175 KB.`);
+            '
+          }
+          scan_dist_web
+          npm run build:demo-static
+          test -f dist/web/index.html
+          scan_dist_web

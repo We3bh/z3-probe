@@ -1,0 +1,30 @@
+# Dependencies & Build Artifacts
+node_modules
+dist
+build
+coverage
+*.tsbuildinfo
+
+# Hidden Directories, VCS, Tests & Documentation
+.*
+.git
+.github
+.gitignore
+tests
+docs
+*.md
+
+# Secrets & Runtime Node Files (root and nested directories)
+.env
+.env*
+**/.env*
+*.cookie
+**/*.cookie
+*.pem
+**/*.pem
+*.key
+**/*.key
+*.age
+**/*.age
+support-bundle-*.json
+support-bundle-*.zip

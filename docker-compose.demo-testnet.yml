@@ -1,0 +1,99 @@
+# Public read-only Zcash Testnet deployment behind Caddy TLS
+# Pairs with a running ZcashFoundation/z3 Testnet stack (`z3-testnet` + `--profile indexer`).
+#
+# Security guarantees:
+# - Only Caddy HTTP/HTTPS (80/443) is exposed externally.
+# - Zebra (:18232/:8080/:9999) and Zaino (:8137/:8237) remain strictly inside `z3-testnet`.
+# - PUBLIC_READONLY_DEMO=true activates per-IP rate limits, SSE stream caps, and pinned smoke-test targets.
+
+services:
+  z3-probe:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: z3-probe-demo-testnet
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m,noexec,nosuid,nodev
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    expose:
+      - "8088"
+    volumes:
+      - z3-testnet-cookie:/var/run/auth:ro
+    networks:
+      - z3-testnet
+      - demo-edge
+    environment:
+      COCKPIT_HOST: "0.0.0.0"
+      COCKPIT_PORT: "8088"
+      DEMO_MODE: "false"
+      PUBLIC_READONLY_DEMO: "true"
+      TRUST_PROXY: "true"
+      POLL_INTERVAL_MS: "5000"
+      MAX_SSE_CLIENTS: "${MAX_SSE_CLIENTS:-64}"
+      RATE_LIMIT_WINDOW_MS: "${RATE_LIMIT_WINDOW_MS:-60000}"
+      RATE_LIMIT_GET_MAX: "${RATE_LIMIT_GET_MAX:-120}"
+      RATE_LIMIT_POST_MAX: "${RATE_LIMIT_POST_MAX:-20}"
+      ZEBRA_RPC_URL: "http://zebra:18232"
+      ZEBRA_HEALTH_URL: "http://zebra:8080"
+      ZEBRA_METRICS_URL: "http://zebra:9999/metrics"
+      ZEBRA_COOKIE_PATH: "/var/run/auth/.cookie"
+      ZAINO_GRPC_TARGET: "zaino:8137"
+      ZAINO_RPC_URL: "http://zaino:8237"
+      ZALLET_RPC_URL: ""
+      ZALLET_COOKIE_PATH: ""
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:8088/api/v1/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))",
+        ]
+      interval: 15s
+      timeout: 4s
+      retries: 3
+      start_period: 10s
+    restart: unless-stopped
+
+  caddy:
+    image: caddy:2.9-alpine
+    container_name: z3-probe-caddy
+    depends_on:
+      z3-probe:
+        condition: service_healthy
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    cap_add:
+      - NET_BIND_SERVICE
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      DEMO_DOMAIN: "${DEMO_DOMAIN:-localhost}"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    networks:
+      - demo-edge
+    restart: unless-stopped
+
+networks:
+  z3-testnet:
+    name: ${Z3_TESTNET_NETWORK:-z3-testnet}
+    external: true
+  demo-edge:
+    driver: bridge
+
+volumes:
+  z3-testnet-cookie:
+    name: ${Z3_TESTNET_COOKIE_VOLUME:-z3-testnet-cookie}
+    external: true
+  caddy-data:
+  caddy-config:

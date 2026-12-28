@@ -1,0 +1,20 @@
+# Synthetic Zebra configuration fixture for E2E sanitizer verification
+[network]
+network = "Mainnet"
+listen_addr = "0.0.0.0:8233"
+initial_mainnet_peers = [
+  "198.51.100.77:8233",
+  "[2001:db8::42]:8233",
+  "zebrahidden333333333333333333333333333333333333333333333.onion:8233",
+]
+
+[rpc]
+listen_addr = "127.0.0.1:8232"
+enable_cookie_auth = true
+cookie_dir = "/var/run/auth"
+
+[metrics]
+endpoint_addr = "127.0.0.1:9999"
+
+[mining]
+miner_address = "t1ExampleTransparentAddress1234567890"

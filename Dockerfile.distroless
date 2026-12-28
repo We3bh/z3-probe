@@ -1,0 +1,40 @@
+# Optional ultra-slim single-binary container profile (< 45 MB compressed).
+# Usage:
+#   docker build -f Dockerfile.distroless -t z3-probe:distroless .
+#   docker run --rm --read-only -p 127.0.0.1:8088:8088 -e DEMO_MODE=true z3-probe:distroless
+#   docker run --rm --read-only z3-probe:distroless check /app/proto --format sarif
+# Note: Primary Dockerfile (node:22-alpine) remains the default Compose build target.
+
+FROM node:22-bookworm-slim AS web-builder
+WORKDIR /app
+COPY package.json package-lock.json* ./
+RUN if [ -f package-lock.json ]; then npm ci; else npm install; fi
+COPY . .
+RUN npm run build:web
+
+FROM oven/bun:1.4.3-debian AS binary-builder
+WORKDIR /app
+COPY --from=web-builder /app /app
+RUN bun build --compile --minify --define 'import.meta.url="file:///bundled-server.js"' src/cli/index.ts --outfile /app/dist/z3-probe && \
+    mkdir -p /runtime-rootfs && \
+    ldd /app/dist/z3-probe | awk '/=> \// {print $3} /^[[:space:]]*\// {print $1}' | while read -r so; do \
+      mkdir -p "/runtime-rootfs$(dirname "$so")" && cp -L "$so" "/runtime-rootfs$so"; \
+    done && \
+    for extra in /lib/*-linux-gnu/libnss_dns.so* /lib/*-linux-gnu/libnss_files.so* /lib/*-linux-gnu/libresolv.so*; do \
+      if [ -e "$extra" ]; then mkdir -p "/runtime-rootfs$(dirname "$extra")" && cp -L "$extra" "/runtime-rootfs$extra"; fi; \
+    done
+
+FROM gcr.io/distroless/static-debian12:nonroot AS runtime
+WORKDIR /app
+ENV NODE_ENV=production
+ENV COCKPIT_HOST=0.0.0.0
+ENV COCKPIT_PORT=8088
+ENV STATIC_DIR=/app/dist/web
+COPY --from=binary-builder /runtime-rootfs/ /
+COPY --from=binary-builder /app/dist/z3-probe /app/dist/z3-probe
+COPY --from=web-builder /app/dist/web /app/dist/web
+COPY --from=web-builder /app/proto /app/proto
+USER nonroot
+EXPOSE 8088
+ENTRYPOINT ["/app/dist/z3-probe"]
+CMD ["serve"]

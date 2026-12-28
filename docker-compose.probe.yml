@@ -1,0 +1,63 @@
+# Read-only observability sidecar overlay for a ZcashFoundation/z3 Docker Compose stack
+# Mainnet usage:
+#   docker compose -f docker-compose.probe.yml up -d --build
+# Testnet usage:
+#   Z3_NETWORK=z3-testnet Z3_COOKIE_VOLUME=z3-testnet-cookie ZEBRA_RPC_URL=http://zebra:18232 \
+#     docker compose -f docker-compose.probe.yml up -d --build
+
+services:
+  z3-probe:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: z3-probe
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m,noexec,nosuid,nodev
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    ports:
+      - "127.0.0.1:8088:8088"
+    volumes:
+      - z3-cookie:/var/run/auth:ro
+    networks:
+      - z3-net
+    environment:
+      COCKPIT_HOST: "0.0.0.0"
+      COCKPIT_PORT: "8088"
+      DEMO_MODE: "${DEMO_MODE:-false}"
+      PUBLIC_READONLY_DEMO: "${PUBLIC_READONLY_DEMO:-false}"
+      POLL_INTERVAL_MS: "${POLL_INTERVAL_MS:-5000}"
+      ZEBRA_RPC_URL: "${ZEBRA_RPC_URL:-http://zebra:8232}"
+      ZEBRA_HEALTH_URL: "${ZEBRA_HEALTH_URL:-http://zebra:8080}"
+      ZEBRA_METRICS_URL: "${ZEBRA_METRICS_URL:-http://zebra:9999/metrics}"
+      ZEBRA_COOKIE_PATH: "${ZEBRA_COOKIE_PATH:-/var/run/auth/.cookie}"
+      ZAINO_GRPC_TARGET: "${ZAINO_GRPC_TARGET:-zaino:8137}"
+      ZAINO_RPC_URL: "${ZAINO_RPC_URL:-http://zaino:8237}"
+      ZALLET_RPC_URL: "${ZALLET_RPC_URL:-}"
+      ZALLET_COOKIE_PATH: "${ZALLET_COOKIE_PATH:-}"
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:8088/api/v1/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))",
+        ]
+      interval: 15s
+      timeout: 4s
+      retries: 3
+      start_period: 10s
+    restart: unless-stopped
+
+networks:
+  z3-net:
+    name: ${Z3_NETWORK:-z3-mainnet}
+    external: true
+
+volumes:
+  z3-cookie:
+    name: ${Z3_COOKIE_VOLUME:-z3-mainnet-cookie}
+    external: true
