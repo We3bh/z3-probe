@@ -1,18 +1,18 @@
 # z3-probe
 
-Read-only observability server, config secret sanitizer, and `zcashd 6.20.0 -> Z3` RPC migration scanner (Web UI + CLI + SARIF v2.1.0) for the modular Zcash node stack (`Zebra` + `Zaino` + `Zallet`).
+Read-only status monitor, config secret scrubber, and `zcashd` / `lightwalletd` -> Z3 migration verifier (Web UI + CLI + SARIF v2.1.0) for the modular Zcash node stack (`Zebra` + `Zaino` + `Zallet`).
 
-`z3-probe` attaches to a [`ZcashFoundation/z3`](https://github.com/ZcashFoundation/z3) deployment or standalone Z3 daemons over read-only JSON-RPC, HTTP health/metrics, and ZIP-307 gRPC endpoints. Node operators, exchanges, mining pools, and wallet developers can use it to monitor indexer block lag and rolling RPC latencies, scrub credentials from `zebrad.toml` / `zaino.toml` / `zallet.toml` / `zcash.conf` before filing upstream bug reports, and audit codebases for removed or changed `zcashd` interfaces.
+`z3-probe` attaches to a [`ZcashFoundation/z3`](https://github.com/ZcashFoundation/z3) deployment or standalone Z3 daemons over read-only JSON-RPC, HTTP health/metrics, and ZIP-307 gRPC endpoints. Node operators, exchanges, mining pools, and wallet developers can use it to track indexer block lag and rolling RPC latencies, diff live `Zebra`/`Zallet` OpenRPC (`rpc.discover`) schemas against the 163-entry `zcashd -> Z3` catalog, verify ZIP-307 wire parity between `lightwalletd` and `Zaino` before cutover, and scrub secrets from `zebrad.toml` / `zaino.toml` / `zallet.toml` / `zcash.conf` before filing bug reports.
 
 See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for the component diagram, module layout, and HTTP/SSE API specification.
 
-## Design Overview
+## Design Notes
 
-- **Read-Only Daemon Access:** Outbound requests are gated by static method allowlists in `src/shared/contracts.ts` (`READ_ONLY_ZEBRA_METHODS`, `READ_ONLY_ZAINO_METHODS`, `READ_ONLY_ZAINO_RPC_METHODS`, `READ_ONLY_ZALLET_METHODS`). `z3-probe` never holds spending keys, unlocks `Zallet` `age` identities, signs PCZTs, or broadcasts transactions.
-- **Self-Contained Web UI:** Fonts (`Inter`, `JetBrains Mono`), SVG icons, and `uPlot` Canvas charts are compiled into `dist/web` and served under `Content-Security-Policy: default-src 'self'` with no external CDN requests or telemetry beacons.
-- **Bounded In-Memory Storage:** Rolling 24-hour telemetry (`17,280` samples at 5-second intervals) lives in an in-memory ring buffer (`< 4 MB` RAM) with no external database process.
-- **Container Hardening:** Runs as an unprivileged user (`node` or `nonroot`) with a read-only root filesystem, `cap_drop: [ALL]`, `no-new-privileges:true`, and a `127.0.0.1:8088` host bind by default.
-- **Dual Permissive License:** Licensed under `MIT OR Apache-2.0` to match `Zebra`, `Zaino`, and `Zallet`; production dependencies are checked in CI via `npm run check:licenses`.
+- Outbound daemon calls are restricted by static method allowlists in `src/shared/contracts.ts` (`READ_ONLY_ZEBRA_METHODS`, `READ_ONLY_ZAINO_METHODS`, `READ_ONLY_ZAINO_RPC_METHODS`, `READ_ONLY_ZALLET_METHODS`). The process never accesses spending keys, unlocks `Zallet` `age` identities, signs PCZTs, or invokes `SendTransaction`.
+- Fonts (`Inter`, `JetBrains Mono`), icons, and `uPlot` Canvas charts are bundled locally into `dist/web` (`< 175 KB` gzipped JS) and served under `Content-Security-Policy: default-src 'self'` with no external CDN requests or analytics.
+- Rolling 24-hour telemetry (`17,280` samples at 5-second intervals) stays in a `< 4 MB` in-memory ring buffer with no external database, and can forward lag/branch/offline transitions to a local Prometheus AlertManager v2 endpoint (`ALERTMANAGER_URL`).
+- Container overlays run unprivileged (`node` or `nonroot`) with a read-only root filesystem, `cap_drop: [ALL]`, `no-new-privileges:true`, and a `127.0.0.1:8088` host bind by default.
+- Licensed under `MIT OR Apache-2.0` to match `Zebra`, `Zaino`, and `Zallet`; runtime dependencies are checked in CI via `npm run check:licenses`.
 
 ## Quickstart
 
@@ -69,7 +69,7 @@ DEMO_DOMAIN=z3-demo.example.org docker compose -f docker-compose.demo-testnet.ym
 
 ### 4. Static Client-Side Bundle (`VITE_STATIC_DEMO=true`)
 
-Build a standalone static frontend (`dist/web/`) that runs in any static file host without a backend process:
+Build a standalone static frontend (`dist/web/`) that runs on any static host without a backend process:
 
 ```bash
 npm run build:demo-static
@@ -77,19 +77,21 @@ npm run build:demo-static
 
 ## CLI Reference (`z3-probe`)
 
-After `npm run build` (or `npm link` / `npm run build:binary`), the `z3-probe` entrypoint (`dist/cli/index.js`) provides two subcommands:
+After `npm run build` (or `npm link` / `npm run build:binary`), the `z3-probe` entrypoint (`dist/cli/index.js`) provides three subcommands:
 
 ```text
 z3-probe serve
-z3-probe check <file|dir|-> [options]
+z3-probe check [file|dir|-] [options]
+z3-probe compare-indexer --legacy <host:port> --zaino <host:port> [options]
 ```
 
 ### Subcommands
 
-- **`z3-probe serve`** (default when invoked without arguments): Starts the read-only HTTP, SSE, and static web UI server configured via environment variables. Accepts `-h` / `--help`; any unexpected trailing arguments exit with code `2`.
-- **`z3-probe check <file|dir|->`**: Scans TypeScript/JavaScript, Python, Rust, Go, shell/`curl` scripts, JSON-RPC payloads, and `zcash.conf` files for legacy `zcashd 6.20.0` RPCs, `/rest/*` paths, ZMQ topics, `-*notify` hooks, and Z3 parameter hazards.
+- `z3-probe serve` (default when invoked without arguments): Starts the read-only HTTP, SSE, and static web UI server configured via environment variables. Accepts `-h` / `--help`; unexpected trailing arguments exit with code `2`.
+- `z3-probe check [file|dir|-]`: Scans TypeScript/JavaScript, Python, Rust, Go, shell/`curl` scripts, JSON-RPC payloads, and `zcash.conf` files for legacy `zcashd 6.20.0` RPCs, `/rest/*` paths, ZMQ topics, `-*notify` hooks, and Z3 parameter hazards. Also supports `--smoke-test` and `--schema-diff` (`rpc.discover` OpenRPC diffing against live `Zebra` and `Zallet` endpoints).
   - Passing a directory walks it recursively while skipping hidden directories (`.git`, etc.), `node_modules`, `dist`, `build`, `target`, `coverage`, `__pycache__`, `venv`, symlinks, binary files, and files larger than `2 MB`.
-  - Passing `-` reads source text from standard input (`stdin`).
+  - Passing `-` reads source text from `stdin`.
+- `z3-probe compare-indexer`: Runs five read-only unary ZIP-307 `CompactTxStreamer` probes (`GetLightdInfo`, `GetLatestBlock`, `GetBlock`, `GetTreeState`, and `GetTransaction` on an unindexed all-zero sentinel `txid`) against a legacy `lightwalletd` endpoint and a target `Zaino` endpoint at a shared reference height.
 
 ### Flags for `z3-probe check`
 
@@ -101,22 +103,37 @@ z3-probe check <file|dir|-> [options]
 | `--fail-on-deprecated` | `false` | Shorthand alias for `--fail-on deprecated`. |
 | `--strict` | `false` | Exit `1` on `removed`, `changed_behavior`, `moved_zallet`, `moved_zaino`, parameter hazards, or `Partial` field-compatibility warnings. |
 | `--smoke-test` | `false` | Probe reachable `Zebra` (`getblockchaininfo`), `Zaino` (`GetLightdInfo`), and `Zallet` (`getwalletstatus`) endpoints using only the read-only method allowlists. Fails if no endpoint is configured or any configured service reports `offline` or `degraded`. |
-| `--zebra-url <url>` | `$ZEBRA_RPC_URL` | Zebra JSON-RPC URL for `--smoke-test`. |
+| `--schema-diff` | `false` | Query `rpc.discover` on configured `Zebra` / `Zallet` endpoints (standalone or alongside a file scan) and diff live methods against the 163-entry static catalog. |
+| `--zebra-url <url>` | `$ZEBRA_RPC_URL` | Zebra JSON-RPC URL for `--smoke-test` / `--schema-diff`. |
 | `--zaino-target <host:port>` | `$ZAINO_GRPC_TARGET` | Zaino ZIP-307 gRPC `host:port` target for `--smoke-test`. |
-| `--zallet-url <url>` | `$ZALLET_RPC_URL` | Zallet JSON-RPC URL for `--smoke-test`. |
-| `--zebra-cookie <path>` | `$ZEBRA_COOKIE_PATH` | Zebra `.cookie` file path for `--smoke-test`. |
-| `--zallet-cookie <path>` | `$ZALLET_COOKIE_PATH` | Zallet `.cookie` file path for `--smoke-test`. |
-| `-h, --help` | — | Show CLI or `check` usage information and exit `0`. |
-| `-v, --version` | — | Print the CLI version (`0.2.0`) and exit `0`. |
+| `--zallet-url <url>` | `$ZALLET_RPC_URL` | Zallet JSON-RPC URL for `--smoke-test` / `--schema-diff`. |
+| `--zebra-cookie <path>` | `$ZEBRA_COOKIE_PATH` | Zebra `.cookie` file path for `--smoke-test` / `--schema-diff`. |
+| `--zallet-cookie <path>` | `$ZALLET_COOKIE_PATH` | Zallet `.cookie` file path for `--smoke-test` / `--schema-diff`. |
+| `-h, --help` | — | Show CLI or subcommand usage information and exit `0`. |
+| `-v, --version` | — | Print the CLI version (`0.4.0`) and exit `0`. |
 
-> **Authentication Note:** CLI `check --smoke-test` authenticates to `Zebra` and `Zallet` via `.cookie` files (`--zebra-cookie` / `ZEBRA_COOKIE_PATH` and `--zallet-cookie` / `ZALLET_COOKIE_PATH`). HTTP Basic Auth environment variables (`ZEBRA_RPC_USER`, `ZEBRA_RPC_PASSWORD`, `ZALLET_RPC_USER`, `ZALLET_RPC_PASSWORD`) apply to `z3-probe serve` (including server-side `POST /api/v1/migration/check` with `smokeTest: true`).
+> Authentication Note: CLI `check --smoke-test` and `--schema-diff` authenticate to `Zebra` and `Zallet` via `.cookie` files (`--zebra-cookie` / `ZEBRA_COOKIE_PATH` and `--zallet-cookie` / `ZALLET_COOKIE_PATH`). HTTP Basic Auth environment variables (`ZEBRA_RPC_USER`, `ZEBRA_RPC_PASSWORD`, `ZALLET_RPC_USER`, `ZALLET_RPC_PASSWORD`) apply to `z3-probe serve`.
+
+### Flags for `z3-probe compare-indexer`
+
+| Flag | Default | Description |
+| :--- | :--- | :--- |
+| `--legacy <host:port>` | `$LEGACY_LIGHTWALLETD_GRPC_TARGET` | Legacy `lightwalletd` ZIP-307 gRPC target (for example `127.0.0.1:9067`). |
+| `--zaino, --target <host:port>` | `$ZAINO_GRPC_TARGET` | Target `Zaino` ZIP-307 gRPC target (for example `127.0.0.1:8137`). |
+| `--height <n>` | *(min shared tip)* | Pin block/tree comparison (`GetBlock` and `GetTreeState`) to block height `<n>`. |
+| `--max-lag <n>` | `2` | Maximum allowed tip delta in blocks before reporting `lagging`. |
+| `--timeout-ms <ms>` | `3500` | Per-call unary gRPC deadline in milliseconds. |
+| `--legacy-tls` / `--zaino-tls` | `false` | Enable TLS credentials on the legacy or target gRPC channel. |
+| `--strict` | `false` | Exit `1` on `lagging` in addition to `diverged` and `unreachable`. |
+| `--format <md\|json>` | `md` | Render parity report as Markdown (`md`) or JSON (`json`). |
+| `-o, --output <path>` | *(stdout only)* | Write the parity report to `<path>`. |
 
 ### Exit Codes
 
 | Code | Meaning |
 | :---: | :--- |
-| `0` | Success; static findings stayed below `--fail-on` / `--strict` and `--smoke-test` (if requested) passed. |
-| `1` | Static findings met or exceeded the `--fail-on` / `--strict` policy, or `--smoke-test` failed. |
+| `0` | Success (`check` stayed below `--fail-on` / `--strict`, or `compare-indexer` reported `ready` / non-strict `lagging`). |
+| `1` | Policy threshold exceeded, `--smoke-test` failed, or `compare-indexer` detected `diverged` / `unreachable` (or `lagging` with `--strict`). |
 | `2` | Invalid command/flag syntax, unreadable target file, or unwritable `--output` destination. |
 
 ### CLI Examples
@@ -128,15 +145,17 @@ node dist/cli/index.js check ./path/to/service \
   --fail-on changed \
   -o z3-migration.sarif
 
-# Pipe a deployment script over stdin
-cat ./scripts/payout.sh | node dist/cli/index.js check - --format json --strict
-
-# Combine static scan with a live read-only Z3 daemon smoke test
-node dist/cli/index.js check ./path/to/service \
-  --smoke-test \
+# Diff a live Zebra node's OpenRPC (rpc.discover) methods against the static catalog
+node dist/cli/index.js check --schema-diff \
   --zebra-url http://127.0.0.1:8232 \
-  --zebra-cookie /var/run/auth/.cookie \
-  --zaino-target 127.0.0.1:8137
+  --zebra-cookie /var/run/auth/.cookie
+
+# Verify ZIP-307 wire parity between lightwalletd (:9067) and Zaino (:8137) before cutover
+node dist/cli/index.js compare-indexer \
+  --legacy 127.0.0.1:9067 \
+  --zaino 127.0.0.1:8137 \
+  --max-lag 2 \
+  --strict
 ```
 
 Sample Markdown output (`node dist/cli/index.js check tests/fixtures/migration --format md`):
@@ -161,9 +180,9 @@ Sample Markdown output (`node dist/cli/index.js check tests/fixtures/migration -
 
 ## Web UI & Keyboard Navigation
 
-- **Health & Indexer Lag Overview (`#overview` / `#overview?win=24h`):** Tracks `indexerLagBlocks = max(0, zebra.blocks - zaino.indexedHeight)` (`0-2` synced, `> 2` warning, `> 10` critical), a 60-tick availability strip, synchronized `uPlot` height/lag and RPC latency charts (`15m | 1h | 6h | 24h`) with drag-to-zoom, `:8080/healthy` & `:8080/ready` badges, and a searchable `:9999/metrics` Prometheus counter drawer.
-- **Migration Verifier (`#migration?rpc=z_sendmany` / `#migration?preset=pczt-custody`):** Interactive polyglot file and folder drop workspace backed by the 163-entry catalog (`135` legacy `zcashd 6.20.0` RPCs, `5` Zebra 7.0 RPCs, `14` Zallet `0.1.0-beta.3+` RPCs, and `9` ZMQ/`/rest/*`/`-*notify` hooks), `zebrad --zcashd-compat` markers (`supported`, `pool_restricted`, `excluded`), parameter-hazard warnings, and `.md` / `.json` / `.sarif` downloads.
-- **Diagnostics & Support Bundle Sanitizer (`#diagnostics?tab=zallet.toml`):** Multi-file `.toml` / `.conf` workspace with side-by-side `[REDACTED_*]` diff preview, screen-share input masking (`•••••••• (N chars)`), optional IPv4/IPv6/Tor redaction toggle, and sanitized GitHub Issue Markdown export.
+- `#overview` (`/ #overview?win=24h`): Tracks `indexerLagBlocks = max(0, zebra.blocks - zaino.indexedHeight)` (`0-2` synced, `> 2` warning, `> 10` critical), active consensus branch ID (`NU5`..`NU6.3` / post-NU8) and shielded value pools (`Transparent`, `Sprout`, `Sapling`, `Orchard`, `Lockbox`, `Ironwood`), a 60-tick availability strip, synchronized `uPlot` height/lag and RPC latency charts (`15m | 1h | 6h | 24h`), `:8080/healthy` & `:8080/ready` badges, and a searchable `:9999/metrics` Prometheus counter drawer.
+- `#migration` (`?view=audit | catalog | schema-diff | cutover`): Polyglot file/folder migration scanner, 163-entry searchable Z3 RPC catalog, live/local OpenRPC (`rpc.discover`) schema diff viewer, and ZIP-307 `lightwalletd -> Zaino` parity inspector + `lightwalletd` flags -> `zainod.toml` translator.
+- `#diagnostics` (`?tab=zallet.toml`): Multi-file `.toml` / `.conf` workspace with side-by-side `[REDACTED_*]` diff preview, screen-share input masking (`•••••••• (N chars)`), optional IPv4/IPv6/Tor redaction toggle, and sanitized GitHub Issue Markdown export.
 
 | Key | Action (outside text inputs) |
 | :---: | :--- |
@@ -188,12 +207,16 @@ Sample Markdown output (`node dist/cli/index.js check tests/fixtures/migration -
 | `ZEBRA_RPC_USER` | *(unset)* | Optional HTTP Basic Auth username for Zebra JSON-RPC when cookie auth is not used. |
 | `ZEBRA_RPC_PASSWORD` | *(unset)* | Optional HTTP Basic Auth password for Zebra JSON-RPC when cookie auth is not used. |
 | `ZAINO_GRPC_TARGET` | `127.0.0.1:8137` | Zaino ZIP-307 `CompactTxStreamer` gRPC `host:port` (`zaino:8137` in Z3 Compose, `:9067` standalone). |
+| `ZAINO_USE_TLS` | `false` | Enable TLS credentials on the `ZAINO_GRPC_TARGET` parity probe channel. |
 | `ZAINO_RPC_URL` | *(unset)* | Optional Zaino JSON-RPC endpoint (`http://zaino:8237`) for auxiliary reachability and latency probes. |
 | `ZAINO_JSON_RPC_URL` | *(unset)* | Alias for `ZAINO_RPC_URL` when `ZAINO_RPC_URL` is unset. |
+| `LEGACY_LIGHTWALLETD_GRPC_TARGET` | *(unset)* | Optional legacy `lightwalletd` gRPC `host:port` (`127.0.0.1:9067`) used by `POST /api/v1/indexer/parity`. |
+| `LEGACY_LIGHTWALLETD_USE_TLS` | `false` | Enable TLS credentials on `LEGACY_LIGHTWALLETD_GRPC_TARGET`. |
 | `ZALLET_RPC_URL` | *(unset)* | Optional Zallet JSON-RPC endpoint (`http://127.0.0.1:28232` or `http://zallet:28232`); reports `not_configured` when empty. |
 | `ZALLET_COOKIE_PATH` | *(unset)* | Optional path to a Zallet `.cookie` file. |
 | `ZALLET_RPC_USER` | *(unset)* | Optional HTTP Basic Auth username matching a `[[rpc.auth]]` entry in `zallet.toml`. |
 | `ZALLET_RPC_PASSWORD` | *(unset)* | Optional HTTP Basic Auth password matching a `[[rpc.auth]]` entry in `zallet.toml`. |
+| `ALERTMANAGER_URL` | *(unset)* | Optional Prometheus AlertManager v2 base URL (`http://127.0.0.1:9093`) for `Z3IndexerLagHigh`, `Z3ConsensusBranchMismatch`, and `Z3DaemonOffline` webhooks (disabled when unset or in `PUBLIC_READONLY_DEMO`). |
 | `DEMO_MODE` | `false` | Emit synthetic Z3 Testnet telemetry without contacting live daemons. |
 | `PUBLIC_READONLY_DEMO` | `false` | Activate per-IP sliding-window rate limits, `HTTP 403` target-override blocks, and `publicDemoMode` markers. |
 | `MAX_SSE_CLIENTS` | `50` | Maximum concurrent `/api/v1/stream` SSE connections (`64` in Compose overlays; fallback alias `PUBLIC_DEMO_MAX_SSE_CLIENTS`). |
@@ -230,17 +253,17 @@ pwhash = "$argon2id$v=19$m=65536,t=3,p=1$<salt>$<hash>"
 
 Then supply `ZALLET_RPC_URL=http://127.0.0.1:28232` (or `http://zallet:28232` on a Docker network), `ZALLET_RPC_USER=cockpit_reader`, and `ZALLET_RPC_PASSWORD` (the corresponding password) to `z3-probe serve`. If `Zallet` returns `HTTP 401` or `HTTP 403`, `z3-probe` marks `zallet.connectivity` as `degraded` while continuing to poll `Zebra` and `Zaino`.
 
-### 3. Upstream `Zebra 7.0+` / `8.x` and `Zallet 0.1.0-beta.*` Compatibility
+### 3. Upstream `Zebra`, `Zaino`, and `Zallet` Compatibility
 
-- **Migration Catalog Baseline:** The 163-entry `zcashd 6.20.0 -> Z3` catalog tracks *The Zebra Book* `7.0` RPC migration matrix (including `zebrad --zcashd-compat` `pool_restricted` and `excluded` markers) together with `Zallet 0.1.0-beta.3+` methods (`getwalletstatus`, `pczt_*`, `z_getaccount`, `z_getbalances`, `z_listtransactions`, `z_recoveraccounts`, `z_sendfromaccount`, `rpc.discover`).
-- **Live Telemetry Compatibility:** The status poller relies on stable read-only RPCs (`getblockchaininfo`, `getnetworkinfo`, `getmempoolinfo`), HTTP `/healthy` & `/ready`, Prometheus `/metrics`, ZIP-307 `CompactTxStreamer` (`GetLightdInfo`, `GetLatestBlock`), and `Zallet` `getwalletstatus`. It works across `Zebra 7.0+` and `8.x` releases (including post-NU8 consensus branch IDs and `lockbox` value pools) and `Zallet 0.1.0-beta.*`. Because `Zallet` remains in pre-`1.0` beta development, verify wallet RPC parameter details against your target binary's `rpc.discover` output before production cutover.
+- The 163-entry `zcashd 6.20.0 -> Z3` catalog tracks *The Zebra Book* RPC migration matrix (including `zebrad --zcashd-compat` `pool_restricted` and `excluded` markers) together with `Zallet 0.1.0-beta+` methods (`getwalletstatus`, `pczt_*`, `z_getaccount`, `z_getbalances`, `z_listtransactions`, `z_recoveraccounts`, `z_sendfromaccount`, `rpc.discover`).
+- Status polling relies on read-only RPCs (`getblockchaininfo`, `getnetworkinfo`, `getmempoolinfo`), HTTP `/healthy` & `/ready`, Prometheus `/metrics`, ZIP-307 `CompactTxStreamer` (`GetLightdInfo`, `GetLatestBlock`), and `Zallet` `getwalletstatus`. Because `Zallet` remains pre-`1.0`, use `z3-probe check --schema-diff` (`rpc.discover`) against your target binary before production cutover.
 
-### 4. GitHub Pages Static Demo (`.github/workflows/pages.yml`)
+### 4. GitHub Pages Static Build (`.github/workflows/pages.yml`)
 
 Pushes to `main` (or manual `workflow_dispatch` runs) execute `.github/workflows/pages.yml`, which builds `dist/web` with `npm run build:demo-static` (`VITE_STATIC_DEMO=true`) and deploys it to GitHub Pages:
 
-- **Available Offline in Static Mode:** Full 163-entry RPC catalog & `Cmd+K` search, polyglot file and directory drag-and-drop migration scanning, `.md` / `.json` / `.sarif` downloads, `.toml` / `.conf` secret redaction with side-by-side diff preview and screen-share masking, and interactive 24-hour synthetic `uPlot` charts.
-- **Requires `z3-probe serve` Backend:** Live `Zebra` / `Zaino` / `Zallet` polling (`/api/v1/health`, `/api/v1/history`, `/api/v1/stream`), server-pinned read-only smoke tests (`POST /api/v1/migration/check` with `smokeTest: true`), and server-side ring-buffer attachment on `POST /api/v1/diagnostics/bundle`.
+- Available in static mode: 163-entry RPC catalog & `Cmd+K` search, polyglot file and directory drag-and-drop migration scanning, `.md` / `.json` / `.sarif` downloads, local `rpc.discover.json` diffing, ZIP-307 snapshot comparison + `lightwalletd -> zainod.toml` translation, `.toml` / `.conf` secret redaction with side-by-side diff preview, and synthetic 24-hour `uPlot` charts.
+- Requires `z3-probe serve`: live `Zebra` / `Zaino` / `Zallet` polling (`/api/v1/health`, `/api/v1/history`, `/api/v1/stream`), server-pinned `--smoke-test` / `rpc.discover` / `POST /api/v1/indexer/parity` probes, AlertManager webhook delivery, and server-side ring-buffer attachment on `POST /api/v1/diagnostics/bundle`.
 
 ## Development
 
