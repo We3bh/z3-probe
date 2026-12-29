@@ -1,6 +1,7 @@
 import { EventEmitter } from "node:events";
 import type {
   DaemonConnectivity,
+  ValuePoolSummary,
   Z3HealthSnapshot,
   ZainoIndexerStatus,
   ZalletWalletStatus,
@@ -15,6 +16,26 @@ import {
   getSnapshotTimestampSec,
   type RingBufferStore,
 } from "../store/ringBufferStore.ts";
+
+const DEMO_POST_NU8_BRANCH_ID = "8e4b91c0";
+
+const DEMO_TESTNET_VALUE_POOLS: ValuePoolSummary[] = [
+  {
+    id: "transparent",
+    monitored: true,
+    chainValueZec: 4_812_450,
+    chainValueZat: 481_245_000_000_000,
+  },
+  { id: "sprout", monitored: true, chainValueZec: 18_420, chainValueZat: 1_842_000_000_000 },
+  { id: "sapling", monitored: true, chainValueZec: 642_900, chainValueZat: 64_290_000_000_000 },
+  {
+    id: "orchard",
+    monitored: true,
+    chainValueZec: 1_935_600,
+    chainValueZat: 193_560_000_000_000,
+  },
+  { id: "ironwood", monitored: true, chainValueZec: 314_250, chainValueZat: 31_425_000_000_000 },
+];
 
 export interface Z3PollerDeps {
   zebra: ZebraRpcClient;
@@ -169,7 +190,7 @@ export class Z3Poller extends EventEmitter {
 
     const zebra: ZebraNodeStatus = {
       connectivity: "online",
-      chain: "main",
+      chain: "test",
       blocks: baseHeight,
       headers: baseHeight,
       estimatedHeight: baseHeight,
@@ -178,6 +199,9 @@ export class Z3Poller extends EventEmitter {
       mempoolTxCount: 4 + (this.demoTickCounter % 6),
       subversion: "/Zebra:7.0.0/",
       rpcLatencyMs: 6 + (this.demoTickCounter % 4),
+      consensusBranchId: DEMO_POST_NU8_BRANCH_ID,
+      nextBlockBranchId: DEMO_POST_NU8_BRANCH_ID,
+      valuePools: DEMO_TESTNET_VALUE_POOLS,
       healthy: true,
       ready: true,
     };
@@ -186,9 +210,9 @@ export class Z3Poller extends EventEmitter {
       connectivity: "online",
       version: "0.3.0",
       vendor: "Zaino (Umbriel)",
-      chainName: "main",
+      chainName: "test",
       indexedHeight: baseHeight - simulatedLag,
-      consensusBranchId: "nu6.3",
+      consensusBranchId: DEMO_POST_NU8_BRANCH_ID,
       grpcLatencyMs: 4 + (this.demoTickCounter % 3),
     };
 

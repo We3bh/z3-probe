@@ -3,6 +3,7 @@ import { type Dirent, realpathSync, type Stats } from "node:fs";
 import { open, readdir, readFile, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { runPinnedSchemaDiff, type SchemaDiffResult } from "../server/api/schemaDiffRunner.ts";
 import { ZainoGrpcClient } from "../server/clients/zainoClient.ts";
 import { ZalletRpcClient } from "../server/clients/zalletClient.ts";
 import { ZebraRpcClient } from "../server/clients/zebraClient.ts";
@@ -26,8 +27,9 @@ import {
   type SmokeTestReport,
 } from "../shared/contracts.ts";
 import { buildSarifReport } from "../shared/migration/formatters.ts";
+import { formatOpenRpcDiffMarkdown } from "../shared/migration/openRpcDiff.ts";
 
-export const CLI_VERSION = "0.2.0";
+export const CLI_VERSION = "0.3.0";
 
 export type OutputFormat = "md" | "json" | "sarif";
 export type FailOnPolicy = "removed" | "changed" | "deprecated" | "all" | "none";
@@ -44,6 +46,7 @@ interface ParsedCheckArgs {
   failOn: FailOnPolicy;
   strict: boolean;
   smokeTest: boolean;
+  schemaDiff: boolean;
   zebraUrl?: string;
   zainoTarget?: string;
   zalletUrl?: string;
@@ -103,13 +106,13 @@ const BINARY_EXTENSIONS = new Set([
 const MAX_SCAN_FILE_BYTES = 2 * 1024 * 1024;
 
 const CHECK_USAGE =
-  "Usage: z3-probe check <file-or-dir|-> [--format md|json|sarif] [--fail-on removed|changed|deprecated|all|none] [--fail-on-deprecated] [--strict] [--smoke-test] [--zebra-url <url>] [--zaino-target <host:port>] [--zallet-url <url>] [--zebra-cookie <path>] [--zallet-cookie <path>] [-o|--output <path>]";
+  "Usage: z3-probe check [<file-or-dir|->] [--format md|json|sarif] [--fail-on removed|changed|deprecated|all|none] [--fail-on-deprecated] [--strict] [--smoke-test] [--schema-diff] [--zebra-url <url>] [--zaino-target <host:port>] [--zallet-url <url>] [--zebra-cookie <path>] [--zallet-cookie <path>] [-o|--output <path>]";
 
 const HELP_TEXT = `z3-probe v${CLI_VERSION} - Read-only Z3 observability & zcashd -> Z3 migration CLI
 
 Commands:
   serve                        Start the read-only Z3 cockpit HTTP/SSE server
-  check <file-or-dir|->        Audit legacy zcashd RPC/REST/ZMQ/notify usage
+  check [<file-or-dir|->]      Audit legacy zcashd RPC/REST/ZMQ/notify usage or live OpenRPC schemas
 
 Check Options:
   --format <md|json|sarif>     Output format (default: md)
@@ -117,11 +120,12 @@ Check Options:
   --fail-on-deprecated         Shorthand for --fail-on deprecated
   --strict                     Fail on removed, changed_behavior, moved_*, hazards, or partialWarnings
   --smoke-test                 Probe Zebra/Zaino/Zallet using strict READ_ONLY_* allowlists only
-  --zebra-url <url>            Zebra JSON-RPC URL for --smoke-test
+  --schema-diff                Compare live Zebra/Zallet rpc.discover OpenRPC schemas against static catalog
+  --zebra-url <url>            Zebra JSON-RPC URL for --smoke-test / --schema-diff
   --zaino-target <host:port>   Zaino gRPC target for --smoke-test
-  --zallet-url <url>           Zallet JSON-RPC URL for --smoke-test
-  --zebra-cookie <path>        Zebra .cookie auth path for --smoke-test
-  --zallet-cookie <path>       Zallet .cookie auth path for --smoke-test
+  --zallet-url <url>           Zallet JSON-RPC URL for --smoke-test / --schema-diff
+  --zebra-cookie <path>        Zebra .cookie auth path for --smoke-test / --schema-diff
+  --zallet-cookie <path>       Zallet .cookie auth path for --smoke-test / --schema-diff
   -o, --output <path>          Write report output to a file
   -h, --help                   Show this help message
   -v, --version                Show CLI version
@@ -143,6 +147,7 @@ function parseCheckArgs(
     failOn: "removed",
     strict: false,
     smokeTest: false,
+    schemaDiff: false,
     help: false,
   };
 
@@ -166,6 +171,11 @@ function parseCheckArgs(
 
     if (raw === "--smoke-test") {
       parsed.smokeTest = true;
+      continue;
+    }
+
+    if (raw === "--schema-diff") {
+      parsed.schemaDiff = true;
       continue;
     }
 
@@ -499,6 +509,60 @@ function formatSmokeTestMarkdown(smokeTest: SmokeTestReport): string {
   return lines.join("\n");
 }
 
+async function runCliSchemaDiff(
+  parsed: ParsedCheckArgs,
+): Promise<{ result: SchemaDiffResult; ok: boolean }> {
+  const zebraUrl = (parsed.zebraUrl ?? process.env.ZEBRA_RPC_URL ?? "").trim();
+  const zalletUrl = (parsed.zalletUrl ?? process.env.ZALLET_RPC_URL ?? "").trim();
+  const zebraCookie = (parsed.zebraCookie ?? process.env.ZEBRA_COOKIE_PATH ?? "").trim();
+  const zalletCookie = (parsed.zalletCookie ?? process.env.ZALLET_COOKIE_PATH ?? "").trim();
+
+  const zebra = new ZebraRpcClient({
+    rpcUrl: zebraUrl,
+    cookiePath: zebraCookie || undefined,
+    timeoutMs: 3000,
+  });
+  const zallet = new ZalletRpcClient({
+    rpcUrl: zalletUrl,
+    cookiePath: zalletCookie || undefined,
+    timeoutMs: 3000,
+  });
+
+  const result = await runPinnedSchemaDiff({
+    smokeTestClients: { zebra, zallet },
+    target: "all",
+  });
+
+  const anyConfigured = Boolean(zebraUrl || zalletUrl);
+  const anyHardFailed = result.nodes.some((n) => n.status === "offline" || n.status === "degraded");
+  return {
+    result,
+    ok: anyConfigured && !anyHardFailed,
+  };
+}
+
+function formatSchemaDiffMarkdown(schemaDiff: SchemaDiffResult): string {
+  const sections: string[] = [
+    "# Z3 Live OpenRPC Schema Diff (`rpc.discover`)",
+    "",
+    "| Service | Status | Latency (ms) | Details |",
+    "| :--- | :--- | :--- | :--- |",
+    ...schemaDiff.nodes.map((node) => {
+      const detail = node.report
+        ? `${node.report.liveMethodCount} live (${node.report.counts.matched} matched, ${node.report.counts.planned_now_live} planned->live, ${node.report.counts.undocumented_live} undocumented, ${node.report.counts.missing_on_live} missing)`
+        : (node.errorMessage ?? "-");
+      return `| \`${node.service}\` | \`${node.status}\` | ${node.latencyMs ?? "-"} | ${detail.replace(/\|/g, "\\|")} |`;
+    }),
+  ];
+
+  for (const node of schemaDiff.nodes) {
+    if (node.report) {
+      sections.push("", formatOpenRpcDiffMarkdown(node.report));
+    }
+  }
+  return sections.join("\n");
+}
+
 function shouldFailAudit(
   report: MigrationAuditReport,
   failOn: FailOnPolicy,
@@ -588,9 +652,32 @@ export async function runCli(
     return 0;
   }
 
-  if (!parsed.targetPath) {
+  if (!parsed.targetPath && !parsed.schemaDiff) {
     io.stderr(`${CHECK_USAGE}\n`);
     return 2;
+  }
+
+  if (!parsed.targetPath) {
+    if (parsed.format === "sarif") {
+      io.stderr("Standalone --schema-diff supports --format md or --format json.\n");
+      return 2;
+    }
+    const { result, ok } = await runCliSchemaDiff(parsed);
+    const standaloneOut =
+      parsed.format === "json"
+        ? `${JSON.stringify(result, null, 2)}\n`
+        : `${formatSchemaDiffMarkdown(result)}\n`;
+    if (parsed.outputPath) {
+      try {
+        await writeFile(parsed.outputPath, standaloneOut, "utf8");
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        io.stderr(`Cannot write output file "${parsed.outputPath}": ${msg}\n`);
+        return 2;
+      }
+    }
+    io.stdout(standaloneOut);
+    return ok ? 0 : 1;
   }
 
   const analyzer = new MigrationAnalyzer();
@@ -694,10 +781,19 @@ export async function runCli(
     smokeTest = await runCliSmokeTest(parsed, report.findings);
   }
 
+  let schemaDiffRun: { result: SchemaDiffResult; ok: boolean } | undefined;
+  if (parsed.schemaDiff) {
+    schemaDiffRun = await runCliSchemaDiff(parsed);
+  }
+
   let renderedOutput: string;
   if (parsed.format === "md") {
-    renderedOutput = smokeTest
-      ? `${report.markdownSummary}${formatSmokeTestMarkdown(smokeTest)}\n`
+    const extraMd = [
+      ...(smokeTest ? [formatSmokeTestMarkdown(smokeTest)] : []),
+      ...(schemaDiffRun ? ["", formatSchemaDiffMarkdown(schemaDiffRun.result)] : []),
+    ].join("\n");
+    renderedOutput = extraMd
+      ? `${report.markdownSummary}${extraMd}\n`
       : `${report.markdownSummary}\n`;
   } else if (parsed.format === "json") {
     renderedOutput = `${JSON.stringify(
@@ -705,6 +801,7 @@ export async function runCli(
         ...report,
         files: perFileSummary,
         ...(smokeTest ? { smokeTest } : {}),
+        ...(schemaDiffRun ? { schemaDiff: schemaDiffRun.result } : {}),
       },
       null,
       2,
@@ -726,7 +823,8 @@ export async function runCli(
 
   const auditFailed = shouldFailAudit(report, parsed.failOn, parsed.strict);
   const smokeFailed = smokeTest !== undefined && !smokeTest.ok;
-  return auditFailed || smokeFailed ? 1 : 0;
+  const schemaDiffFailed = schemaDiffRun !== undefined && !schemaDiffRun.ok;
+  return auditFailed || smokeFailed || schemaDiffFailed ? 1 : 0;
 }
 
 function isCliEntrypoint(): boolean {

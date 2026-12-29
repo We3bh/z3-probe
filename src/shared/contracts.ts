@@ -11,6 +11,7 @@ export const READ_ONLY_ZEBRA_METHODS = [
   "getblockcount",
   "getblockhash",
   "getblock",
+  "rpc.discover",
 ] as const;
 
 export type AllowedZebraMethod = (typeof READ_ONLY_ZEBRA_METHODS)[number];
@@ -27,7 +28,7 @@ export const READ_ONLY_ZAINO_RPC_METHODS = [
 
 export type AllowedZainoRpcMethod = (typeof READ_ONLY_ZAINO_RPC_METHODS)[number];
 
-export const READ_ONLY_ZALLET_METHODS = ["getwalletstatus"] as const;
+export const READ_ONLY_ZALLET_METHODS = ["getwalletstatus", "rpc.discover"] as const;
 
 export type AllowedZalletMethod = (typeof READ_ONLY_ZALLET_METHODS)[number];
 
@@ -45,6 +46,13 @@ export function assertReadOnlyMethod<T extends string>(
 
 export type DaemonConnectivity = "online" | "syncing" | "degraded" | "offline" | "not_configured";
 
+export interface ValuePoolSummary {
+  id: string;
+  monitored: boolean;
+  chainValueZec?: number;
+  chainValueZat?: number;
+}
+
 export interface ZebraNodeStatus {
   connectivity: DaemonConnectivity;
   chain: string;
@@ -56,6 +64,9 @@ export interface ZebraNodeStatus {
   mempoolTxCount: number;
   subversion: string;
   rpcLatencyMs: number;
+  consensusBranchId?: string;
+  nextBlockBranchId?: string;
+  valuePools?: ValuePoolSummary[];
   healthy?: boolean;
   ready?: boolean;
   metrics?: Record<string, number>;
@@ -271,6 +282,11 @@ export interface SmokeTestReport {
   checks: SmokeTestCheck[];
   skippedNonReadOnlyMethods?: string[];
 }
+
+export type SchemaDiffTarget = "zebra" | "zallet" | "all";
+
+export type SchemaDiffNodeStatus =
+  "ok" | "degraded" | "unsupported_method" | "offline" | "not_configured";
 
 export const STRICT_CSP_HEADER =
   "default-src 'self'; connect-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; font-src 'self'; object-src 'none'; frame-ancestors 'none'";

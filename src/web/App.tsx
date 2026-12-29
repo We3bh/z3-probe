@@ -35,6 +35,7 @@ import {
   type TelemetryWindow,
 } from "./lib/telemetryAdapter.ts";
 import {
+  type CockpitMigrationView,
   formatCockpitHash,
   isEditableKeyboardTarget,
   parseCockpitHash,
@@ -136,7 +137,7 @@ export function App() {
     initialHash?.preset,
   );
   const [migrationRpcParam, setMigrationRpcParam] = useState<string | undefined>(initialHash?.rpc);
-  const [migrationViewMode, setMigrationViewMode] = useState<"audit" | "catalog" | undefined>(
+  const [migrationViewMode, setMigrationViewMode] = useState<CockpitMigrationView | undefined>(
     initialHash?.view,
   );
   const [diagnosticsConfigTab, setDiagnosticsConfigTab] = useState<ConfigTabId>(
@@ -391,7 +392,7 @@ export function App() {
   }, []);
 
   const handleMigrationRouteParamsChange = useCallback(
-    (params: { preset?: string; rpc?: string; view?: "audit" | "catalog" }) => {
+    (params: { preset?: string; rpc?: string; view?: CockpitMigrationView }) => {
       setMigrationPresetId(params.preset);
       setMigrationRpcParam(params.rpc);
       setMigrationViewMode(params.view);

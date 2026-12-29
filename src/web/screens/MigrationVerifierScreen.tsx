@@ -18,6 +18,7 @@ import {
   type Z3CatalogEntry,
   ZCASHD_135_LEGACY_RPCS,
 } from "../data/z3RpcCatalog.ts";
+import { LiveSchemaDiffPanel } from "../features/migration/LiveSchemaDiffPanel.tsx";
 import { MigrationCatalogMatrix } from "../features/migration/MigrationCatalogMatrix.tsx";
 import {
   MigrationDistributionBar,
@@ -50,16 +51,18 @@ export interface LiveSmokeCheckItem {
   readonly latencyMs?: number;
 }
 
+export type MigrationViewMode = "audit" | "catalog" | "schema-diff";
+
 export interface MigrationVerifierScreenProps {
   readonly focusedCatalogEntry: Z3CatalogEntry | null;
   readonly onClearFocusedEntry: () => void;
   readonly isStaticDemo?: boolean;
   readonly initialPresetId?: string;
-  readonly initialViewMode?: "audit" | "catalog";
+  readonly initialViewMode?: MigrationViewMode;
   readonly onRouteParamsChange?: (params: {
     preset?: string;
     rpc?: string;
-    view?: "audit" | "catalog";
+    view?: MigrationViewMode;
   }) => void;
 }
 
@@ -108,7 +111,7 @@ export function MigrationVerifierScreen({
 }: MigrationVerifierScreenProps) {
   const resolvedInitialPreset = findPreset(initialPresetId) ?? MIGRATION_PRESETS[0]!;
 
-  const [viewMode, setViewMode] = useState<"audit" | "catalog">(initialViewMode ?? "audit");
+  const [viewMode, setViewMode] = useState<MigrationViewMode>(initialViewMode ?? "audit");
   const [activePresetId, setActivePresetId] = useState<string>(resolvedInitialPreset.id);
   const [files, setFiles] = useState<WorkspaceSourceFile[]>([
     {
@@ -366,7 +369,7 @@ export function MigrationVerifierScreen({
       .finally(() => setSmokeRunning(false));
   };
 
-  const selectView = (view: "audit" | "catalog") => {
+  const selectView = (view: MigrationViewMode) => {
     setViewMode(view);
     onRouteParamsChange?.({
       ...(view === "audit" && activePresetId ? { preset: activePresetId } : {}),
@@ -387,6 +390,7 @@ export function MigrationVerifierScreen({
                 BookOpen,
                 `Full 154-RPC + 9-Hook Matrix (${ZCASHD_135_LEGACY_RPCS.length} Legacy + ${Z3_19_NEW_RPCS.length} New Z3)`,
               ],
+              ["schema-diff", Activity, "Live OpenRPC Diff (rpc.discover)"],
             ] as const
           ).map(([m, Icon, lbl]) => (
             <button
@@ -539,72 +543,74 @@ export function MigrationVerifierScreen({
       )}
 
       {/* Shared Filter Bar */}
-      <section className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#23232B] bg-[#111115] p-4">
-        <div className="flex flex-1 flex-wrap items-center gap-2.5">
-          <div className="relative min-w-[220px] flex-1">
-            <Search className="pointer-events-none absolute top-2.5 left-3 h-3.5 w-3.5 text-zinc-500" />
-            <input
-              type="text"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder={
-                viewMode === "audit"
-                  ? "Filter detected findings by file, method, note, or line..."
-                  : "Filter 154 RPCs + 9 hooks (e.g. pczt_, getwalletstatus, getblock)..."
-              }
-              className="w-full rounded-lg border border-[#23232B] bg-[#0C0C0F] py-1.5 pr-3 pl-8 font-mono text-xs text-zinc-100 placeholder-zinc-500 focus:border-[#F4B728]/50 focus:outline-none"
+      {viewMode !== "schema-diff" && (
+        <section className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#23232B] bg-[#111115] p-4">
+          <div className="flex flex-1 flex-wrap items-center gap-2.5">
+            <div className="relative min-w-[220px] flex-1">
+              <Search className="pointer-events-none absolute top-2.5 left-3 h-3.5 w-3.5 text-zinc-500" />
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder={
+                  viewMode === "audit"
+                    ? "Filter detected findings by file, method, note, or line..."
+                    : "Filter 154 RPCs + 9 hooks (e.g. pczt_, getwalletstatus, getblock)..."
+                }
+                className="w-full rounded-lg border border-[#23232B] bg-[#0C0C0F] py-1.5 pr-3 pl-8 font-mono text-xs text-zinc-100 placeholder-zinc-500 focus:border-[#F4B728]/50 focus:outline-none"
+              />
+            </div>
+
+            {viewMode === "catalog" && (
+              <FilterSelect
+                label="Filter catalog origin"
+                value={catalogOriginFilter}
+                onChange={setCatalogOriginFilter}
+                options={[
+                  ["all", `All 163 Entries (${Z3_ALL_154_RPC_METHODS.length} RPCs + 9 Hooks)`],
+                  ["zcashd_legacy", "135 Legacy zcashd 6.20.0 RPCs"],
+                  ["new_z3", "19 New Z3 RPCs (5 Zebra + 14 Zallet)"],
+                  ["integration", "9 ZMQ / REST / Notify Hooks"],
+                ]}
+              />
+            )}
+
+            <FilterSelect
+              label="Filter by Z3 owner"
+              value={ownerFilter}
+              onChange={setOwnerFilter}
+              options={[
+                ["all", "Owner: All"],
+                ["zebra", "Owner: Zebra"],
+                ["zallet", "Owner: Zallet"],
+                ["zaino", "Owner: Zaino gRPC"],
+                ["none", "Owner: Retired (—)"],
+              ]}
+            />
+
+            <FilterSelect
+              label="Filter by Partial or zcashd-compat sidecar flag"
+              value={sidecarFilter}
+              onChange={setSidecarFilter}
+              options={[
+                ["all", "Flags: All"],
+                ["partial_only", "Partial Field-Diffs / Hazards"],
+                ["pool_restricted", "† Sidecar Pool-Restricted"],
+                ["excluded", "* Sidecar Excluded"],
+                ["supported", "Sidecar Supported"],
+                ["z3_only", "Z3-Only New RPC"],
+              ]}
             />
           </div>
 
-          {viewMode === "catalog" && (
-            <FilterSelect
-              label="Filter catalog origin"
-              value={catalogOriginFilter}
-              onChange={setCatalogOriginFilter}
-              options={[
-                ["all", `All 163 Entries (${Z3_ALL_154_RPC_METHODS.length} RPCs + 9 Hooks)`],
-                ["zcashd_legacy", "135 Legacy zcashd 6.20.0 RPCs"],
-                ["new_z3", "19 New Z3 RPCs (5 Zebra + 14 Zallet)"],
-                ["integration", "9 ZMQ / REST / Notify Hooks"],
-              ]}
-            />
-          )}
-
-          <FilterSelect
-            label="Filter by Z3 owner"
-            value={ownerFilter}
-            onChange={setOwnerFilter}
-            options={[
-              ["all", "Owner: All"],
-              ["zebra", "Owner: Zebra"],
-              ["zallet", "Owner: Zallet"],
-              ["zaino", "Owner: Zaino gRPC"],
-              ["none", "Owner: Retired (—)"],
-            ]}
-          />
-
-          <FilterSelect
-            label="Filter by Partial or zcashd-compat sidecar flag"
-            value={sidecarFilter}
-            onChange={setSidecarFilter}
-            options={[
-              ["all", "Flags: All"],
-              ["partial_only", "Partial Field-Diffs / Hazards"],
-              ["pool_restricted", "† Sidecar Pool-Restricted"],
-              ["excluded", "* Sidecar Excluded"],
-              ["supported", "Sidecar Supported"],
-              ["z3_only", "Z3-Only New RPC"],
-            ]}
-          />
-        </div>
-
-        <span className="inline-flex items-center gap-1.5 font-mono text-xs text-zinc-400 tabular-nums">
-          <Filter className="h-3.5 w-3.5 text-[#F4B728]" />
-          {viewMode === "audit"
-            ? `${filteredFindings.length} / ${report.totalFindings} findings`
-            : `${filteredCatalog.length} / ${Z3_FULL_CATALOG.length} entries`}
-        </span>
-      </section>
+          <span className="inline-flex items-center gap-1.5 font-mono text-xs text-zinc-400 tabular-nums">
+            <Filter className="h-3.5 w-3.5 text-[#F4B728]" />
+            {viewMode === "audit"
+              ? `${filteredFindings.length} / ${report.totalFindings} findings`
+              : `${filteredCatalog.length} / ${Z3_FULL_CATALOG.length} entries`}
+          </span>
+        </section>
+      )}
 
       {viewMode === "audit" ? (
         <MigrationFindingsList
@@ -612,8 +618,10 @@ export function MigrationVerifierScreen({
           multiFileMode={files.length > 1}
           onJumpToFinding={handleJumpToFinding}
         />
-      ) : (
+      ) : viewMode === "catalog" ? (
         <MigrationCatalogMatrix entries={filteredCatalog} />
+      ) : (
+        <LiveSchemaDiffPanel isStaticDemo={isStaticDemo} />
       )}
     </div>
   );

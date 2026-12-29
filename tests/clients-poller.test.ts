@@ -183,7 +183,7 @@ function startBlackholeZainoGrpcServer(onFirstCall?: () => void): Promise<{
 
 describe("Read-Only Contracts & Security Guards", () => {
   it("enforces strict read-only allowlists across Zebra, Zaino gRPC, Zaino JSON-RPC, and Zallet", () => {
-    expect(READ_ONLY_ZALLET_METHODS).toEqual(["getwalletstatus"]);
+    expect(READ_ONLY_ZALLET_METHODS).toEqual(["getwalletstatus", "rpc.discover"]);
 
     expect(() =>
       assertReadOnlyMethod("getblockchaininfo", READ_ONLY_ZEBRA_METHODS, "Zebra"),

@@ -4,7 +4,11 @@
  * - Treats `zebra.blocks > 0 && zaino.indexedHeight === 0` as full block lag during initial sync.
  * - Computes rolling p50/p95 RPC/gRPC latencies and the 60-tick availability window.
  */
-import type { ColumnarHistoryResponse, Z3HealthSnapshot } from "../../shared/contracts.ts";
+import type {
+  ColumnarHistoryResponse,
+  ValuePoolSummary,
+  Z3HealthSnapshot,
+} from "../../shared/contracts.ts";
 
 export type TelemetryWindow = "15m" | "1h" | "6h" | "24h";
 
@@ -361,6 +365,24 @@ export function createStaticDemoHistory(nowMs = Date.now()): Z3HealthSnapshot[] 
 
 const SYNTHETIC_ANCHOR_MS = 1_700_000_000_000;
 const SYNTHETIC_ANCHOR_HEIGHT = 2_100_000;
+const SYNTHETIC_POST_NU8_BRANCH_ID = "8e4b91c0";
+const SYNTHETIC_TESTNET_VALUE_POOLS: ValuePoolSummary[] = [
+  {
+    id: "transparent",
+    monitored: true,
+    chainValueZec: 4_812_450,
+    chainValueZat: 481_245_000_000_000,
+  },
+  { id: "sprout", monitored: true, chainValueZec: 18_420, chainValueZat: 1_842_000_000_000 },
+  { id: "sapling", monitored: true, chainValueZec: 642_900, chainValueZat: 64_290_000_000_000 },
+  {
+    id: "orchard",
+    monitored: true,
+    chainValueZec: 1_935_600,
+    chainValueZat: 193_560_000_000_000,
+  },
+  { id: "ironwood", monitored: true, chainValueZec: 314_250, chainValueZat: 31_425_000_000_000 },
+];
 
 export function buildSyntheticTestnetTick(timestampMs: number, seq: number): Z3HealthSnapshot {
   // Zcash post-Blossom ~75s block target derived from actual timestamp delta (uniform ~48 blocks/hr across 24h)
@@ -386,6 +408,9 @@ export function buildSyntheticTestnetTick(timestampMs: number, seq: number): Z3H
       mempoolTxCount: 3 + (seq % 8),
       subversion: "/Zebra:7.0.0/",
       rpcLatencyMs: Math.max(3, 7 + wave + spike),
+      consensusBranchId: SYNTHETIC_POST_NU8_BRANCH_ID,
+      nextBlockBranchId: SYNTHETIC_POST_NU8_BRANCH_ID,
+      valuePools: SYNTHETIC_TESTNET_VALUE_POOLS,
       healthy: true,
       ready: true,
       metrics: {
@@ -405,7 +430,7 @@ export function buildSyntheticTestnetTick(timestampMs: number, seq: number): Z3H
       vendor: "Zaino (ZIP-307)",
       chainName: "test",
       indexedHeight: zebraHeight - transientLag,
-      consensusBranchId: "nu6.1",
+      consensusBranchId: SYNTHETIC_POST_NU8_BRANCH_ID,
       grpcLatencyMs: Math.max(2, 4 + Math.round(wave * 0.6) + (seq % 31 === 0 ? 5 : 0)),
       rpcReachable: true,
     },

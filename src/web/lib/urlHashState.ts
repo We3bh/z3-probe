@@ -3,13 +3,14 @@ import { CONFIG_TAB_IDS } from "./clientBundleSanitizer.ts";
 import type { TelemetryWindow } from "./telemetryAdapter.ts";
 
 export type CockpitHashTab = "overview" | "migration" | "diagnostics";
+export type CockpitMigrationView = "audit" | "catalog" | "schema-diff";
 
 export interface CockpitHashState {
   readonly tab: CockpitHashTab;
   readonly window?: TelemetryWindow;
   readonly preset?: string;
   readonly rpc?: string;
-  readonly view?: "audit" | "catalog";
+  readonly view?: CockpitMigrationView;
   readonly configTab?: ConfigTabId;
 }
 
@@ -34,7 +35,7 @@ export function parseCockpitHash(rawHash: string): CockpitHashState | null {
   const window = pick<TelemetryWindow>("win", ["15m", "1h", "6h", "24h"]);
   const preset = params.get("preset")?.trim() || undefined;
   const rpc = params.get("rpc")?.trim() || undefined;
-  const view = pick<"audit" | "catalog">("view", ["audit", "catalog"]);
+  const view = pick<CockpitMigrationView>("view", ["audit", "catalog", "schema-diff"]);
   const configTab = pick<ConfigTabId>("tab", CONFIG_TAB_IDS);
 
   return {
@@ -55,7 +56,9 @@ export function formatCockpitHash(state: CockpitHashState): string {
   if (state.tab === "migration") {
     if (state.rpc) params.set("rpc", state.rpc);
     else if (state.preset) params.set("preset", state.preset);
-    if (state.view === "catalog") params.set("view", "catalog");
+    if (state.view === "catalog" || state.view === "schema-diff") {
+      params.set("view", state.view);
+    }
   }
   if (state.tab === "diagnostics" && state.configTab && state.configTab !== "zallet.toml") {
     params.set("tab", state.configTab);

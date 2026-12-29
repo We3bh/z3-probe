@@ -83,6 +83,12 @@ export const MigrationCheckBodySchema = z
     message: "Either 'sourceText' or 'source' string is required",
   });
 
+export const SchemaDiffBodySchema = z
+  .object({
+    service: z.enum(["zebra", "zallet", "all"]).optional().default("all"),
+  })
+  .strict();
+
 const ConfigFileEntrySchema = z.object({
   name: z
     .string()

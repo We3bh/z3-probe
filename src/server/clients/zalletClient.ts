@@ -24,13 +24,23 @@ interface ZalletGetWalletStatusResponse {
   syncing?: boolean;
 }
 
-class ZalletHttpError extends Error {
+export class ZalletHttpError extends Error {
   public readonly status: number;
 
   constructor(status: number) {
     super(`Zallet HTTP ${status}`);
     this.name = "ZalletHttpError";
     this.status = status;
+  }
+}
+
+export class ZalletRpcError extends Error {
+  public readonly code: number;
+
+  constructor(code: number, rpcMessage: string) {
+    super(`Zallet RPC ${code}: ${rpcMessage}`);
+    this.name = "ZalletRpcError";
+    this.code = code;
   }
 }
 
@@ -129,12 +139,19 @@ export class ZalletRpcClient {
     });
   }
 
+  public isConfigured(): boolean {
+    return this.rpcUrl.length > 0;
+  }
+
   public async callReadOnly<T>(
     method: AllowedZalletMethod,
     params: unknown[] = [],
     signal?: AbortSignal,
   ): Promise<T> {
     assertReadOnlyMethod(method, READ_ONLY_ZALLET_METHODS, "Zallet");
+    if (!this.rpcUrl) {
+      throw new Error("Zallet RPC URL is not configured");
+    }
 
     let authHeaders = await this.buildAuthHeader(false);
     let response = await this.executeRpcRequest(method, params, authHeaders, signal);
@@ -159,14 +176,17 @@ export class ZalletRpcClient {
       result?: T;
       error?: { code: number; message: string } | null;
     };
-    if (payload.error || payload.result === undefined) {
-      throw new Error(
-        payload.error
-          ? `Zallet RPC ${payload.error.code}: ${payload.error.message}`
-          : "Zallet empty response",
-      );
+    if (payload.error) {
+      throw new ZalletRpcError(payload.error.code, payload.error.message);
+    }
+    if (payload.result === undefined) {
+      throw new Error("Zallet empty response");
     }
     return payload.result;
+  }
+
+  public async discoverOpenRpc(signal?: AbortSignal): Promise<unknown> {
+    return this.callReadOnly("rpc.discover", [], signal);
   }
 
   public async pollStatus(options?: { signal?: AbortSignal }): Promise<ZalletWalletStatus> {

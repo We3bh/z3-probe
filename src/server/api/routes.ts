@@ -23,7 +23,9 @@ import {
   MigrationCheckBodySchema,
   parseJsonSafe,
   resolveConfig,
+  SchemaDiffBodySchema,
 } from "./requestSchemas.ts";
+import { createSchemaDiffCache, runPinnedSchemaDiff } from "./schemaDiffRunner.ts";
 import { applySecurityHeaders } from "./securityHeaders.ts";
 import { runPinnedReadOnlySmokeTest, type SmokeTestClients } from "./smokeTestRunner.ts";
 import { createSseStreamPool } from "./sseStreamPool.ts";
@@ -54,6 +56,7 @@ export function createCockpitAppWithHandle(deps: CockpitAppDeps): CockpitAppHand
   const rateLimiter = config.publicReadonlyDemo
     ? new SlidingWindowRateLimiter(config.rateLimitWindowMs)
     : null;
+  const schemaDiffCache = createSchemaDiffCache();
   const ssePool = createSseStreamPool({
     store: deps.store,
     poller: deps.poller,
@@ -102,6 +105,7 @@ export function createCockpitAppWithHandle(deps: CockpitAppDeps): CockpitAppHand
       c.json({ error: "Payload exceeds maximum size limit", code: "PAYLOAD_TOO_LARGE" }, 413),
   });
   app.use("/api/v1/migration/check", jsonBodyLimit);
+  app.use("/api/v1/migration/schema-diff", jsonBodyLimit);
   app.use("/api/v1/bundle", jsonBodyLimit);
 
   // 4. Declarative API Routes
@@ -184,6 +188,43 @@ export function createCockpitAppWithHandle(deps: CockpitAppDeps): CockpitAppHand
 
     const smokeTest = await runPinnedReadOnlySmokeTest(deps);
     return c.json({ ...report, smokeTest }, 200);
+  });
+
+  app.post("/api/v1/migration/schema-diff", async (c) => {
+    const jsonRes = await parseJsonSafe(c);
+    if (!jsonRes.ok) return jsonRes.response;
+
+    const forbiddenField = hasForbiddenTargetOverride(c, jsonRes.data);
+    if (forbiddenField) {
+      const status = config.publicReadonlyDemo ? 403 : 400;
+      return c.json(
+        {
+          error: `User-supplied target field "${forbiddenField}" is forbidden (zero-SSRF pinned targets only)`,
+          code: "SSRF_TARGET_FORBIDDEN",
+        },
+        status,
+      );
+    }
+
+    const parsed = SchemaDiffBodySchema.safeParse(jsonRes.data);
+    if (!parsed.success) {
+      return c.json(
+        {
+          error: "Invalid schema diff payload",
+          code: "VALIDATION_ERROR",
+          issues: parsed.error.issues,
+        },
+        400,
+      );
+    }
+
+    const result = await runPinnedSchemaDiff({
+      smokeTestClients: deps.smokeTestClients,
+      target: parsed.data.service,
+      publicReadonlyDemo: config.publicReadonlyDemo,
+      cache: schemaDiffCache,
+    });
+    return c.json(result, 200);
   });
 
   app.post("/api/v1/bundle", async (c) => {

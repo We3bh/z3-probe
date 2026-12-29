@@ -4,6 +4,7 @@ import {
   assertReadOnlyMethod,
   type DaemonConnectivity,
   READ_ONLY_ZEBRA_METHODS,
+  type ValuePoolSummary,
   type ZebraNodeStatus,
 } from "../../shared/contracts.ts";
 
@@ -22,13 +23,23 @@ interface JsonRpcResponse<T> {
   error?: { code: number; message: string } | null;
 }
 
-class ZebraHttpError extends Error {
+export class ZebraHttpError extends Error {
   public readonly status: number;
 
   constructor(status: number) {
     super(`Zebra HTTP ${status}`);
     this.name = "ZebraHttpError";
     this.status = status;
+  }
+}
+
+export class ZebraRpcError extends Error {
+  public readonly code: number;
+
+  constructor(code: number, rpcMessage: string) {
+    super(`Zebra RPC ${code}: ${rpcMessage}`);
+    this.name = "ZebraRpcError";
+    this.code = code;
   }
 }
 
@@ -60,6 +71,50 @@ function toFiniteNumber(value: unknown, fallback = 0): number {
     return Number.isFinite(parsed) ? parsed : fallback;
   }
   return fallback;
+}
+
+function parseOptionalFiniteNumber(value: unknown): number | undefined {
+  if (typeof value === "number") {
+    return Number.isFinite(value) ? value : undefined;
+  }
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    if (!trimmed) return undefined;
+    const parsed = Number(trimmed);
+    return Number.isFinite(parsed) ? parsed : undefined;
+  }
+  return undefined;
+}
+
+function parseZebraValuePools(rawPools: unknown): ValuePoolSummary[] | undefined {
+  if (!Array.isArray(rawPools)) return undefined;
+  const parsed: ValuePoolSummary[] = [];
+  const limit = Math.min(rawPools.length, 16);
+
+  for (let i = 0; i < limit; i += 1) {
+    const entry = rawPools[i];
+    if (typeof entry !== "object" || entry === null || Array.isArray(entry)) continue;
+    const rec = entry as {
+      id?: unknown;
+      monitored?: unknown;
+      chainValue?: unknown;
+      chainValueZec?: unknown;
+      chainValueZat?: unknown;
+    };
+    const id = typeof rec.id === "string" ? rec.id.trim() : "";
+    if (!id) continue;
+
+    const chainValueZec = parseOptionalFiniteNumber(rec.chainValueZec ?? rec.chainValue);
+    const chainValueZat = parseOptionalFiniteNumber(rec.chainValueZat);
+    parsed.push({
+      id,
+      monitored: rec.monitored === true,
+      ...(chainValueZec !== undefined ? { chainValueZec } : {}),
+      ...(chainValueZat !== undefined ? { chainValueZat } : {}),
+    });
+  }
+
+  return parsed.length > 0 ? parsed : undefined;
 }
 
 function buildRequestSignal(timeoutMs: number, externalSignal?: AbortSignal): AbortSignal {
@@ -150,12 +205,19 @@ export class ZebraRpcClient {
     });
   }
 
+  public isConfigured(): boolean {
+    return this.rpcUrl.length > 0;
+  }
+
   public async callReadOnly<T>(
     method: AllowedZebraMethod,
     params: unknown[] = [],
     signal?: AbortSignal,
   ): Promise<T> {
     assertReadOnlyMethod(method, READ_ONLY_ZEBRA_METHODS, "Zebra");
+    if (!this.rpcUrl) {
+      throw new Error("Zebra RPC URL is not configured");
+    }
 
     let authHeaders = await this.buildAuthHeader(false);
     let response = await this.executeRpcRequest(method, params, authHeaders, signal);
@@ -178,12 +240,16 @@ export class ZebraRpcClient {
 
     const payload = (await response.json()) as JsonRpcResponse<T>;
     if (payload.error) {
-      throw new Error(`Zebra RPC ${payload.error.code}: ${payload.error.message}`);
+      throw new ZebraRpcError(payload.error.code, payload.error.message);
     }
     if (payload.result === undefined) {
       throw new Error(`Zebra RPC empty result for ${method}`);
     }
     return payload.result;
+  }
+
+  public async discoverOpenRpc(signal?: AbortSignal): Promise<unknown> {
+    return this.callReadOnly("rpc.discover", [], signal);
   }
 
   public async scrapePrometheusMetrics(signal?: AbortSignal): Promise<Record<string, number>> {
@@ -253,6 +319,8 @@ export class ZebraRpcClient {
           headers?: unknown;
           estimatedheight?: unknown;
           verificationprogress?: unknown;
+          consensus?: unknown;
+          valuePools?: unknown;
         }>("getblockchaininfo", [], signal),
         this.callReadOnly<{ subversion?: unknown; connections?: unknown }>(
           "getnetworkinfo",
@@ -289,6 +357,21 @@ export class ZebraRpcClient {
 
       const blocks = toFiniteNumber(chainInfo.blocks, 0);
       const headers = toFiniteNumber(chainInfo.headers, 0);
+      const rawConsensus =
+        typeof chainInfo.consensus === "object" &&
+        chainInfo.consensus !== null &&
+        !Array.isArray(chainInfo.consensus)
+          ? (chainInfo.consensus as { chaintip?: unknown; nextblock?: unknown })
+          : undefined;
+      const consensusBranchId =
+        typeof rawConsensus?.chaintip === "string" && rawConsensus.chaintip.trim().length > 0
+          ? rawConsensus.chaintip.trim()
+          : undefined;
+      const nextBlockBranchId =
+        typeof rawConsensus?.nextblock === "string" && rawConsensus.nextblock.trim().length > 0
+          ? rawConsensus.nextblock.trim()
+          : undefined;
+      const valuePools = parseZebraValuePools(chainInfo.valuePools);
 
       return {
         connectivity,
@@ -301,6 +384,9 @@ export class ZebraRpcClient {
         mempoolTxCount: toFiniteNumber(mempoolInfo.size, 0),
         subversion: typeof netInfo.subversion === "string" ? netInfo.subversion : "",
         rpcLatencyMs,
+        ...(consensusBranchId ? { consensusBranchId } : {}),
+        ...(nextBlockBranchId ? { nextBlockBranchId } : {}),
+        ...(valuePools ? { valuePools } : {}),
         ...(healthProbe.healthy !== undefined ? { healthy: healthProbe.healthy } : {}),
         ...(healthProbe.ready !== undefined ? { ready: healthProbe.ready } : {}),
         ...(Object.keys(metrics).length > 0 ? { metrics } : {}),

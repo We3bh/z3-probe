@@ -7,9 +7,18 @@ Milestones track upstream [`ZcashFoundation/z3`](https://github.com/ZcashFoundat
 | Version | Status | Scope |
 | :--- | :---: | :--- |
 | **`v0.1.0`** | Shipped | Read-only Z3 transport clients (`Zebra` `.cookie`/Basic Auth + `:8080` health + `:9999` Prometheus; `Zaino` embedded ZIP-307 gRPC `:8137` + `:8237` JSON-RPC; `Zallet` `getwalletstatus` `:28232`), 24h in-memory ring buffer, and Hono HTTP/SSE server. |
-| **`v0.2.0`** | **Current** | 163-entry `zcashd 6.20.0 -> Z3` catalog (`135` legacy RPCs + `19` Zebra/Zallet RPCs + `9` ZMQ/REST/notify hooks + `zcashd-compat` markers), polyglot CLI + SARIF v2.1.0 exporter, `O(N)` Z3 config and support-bundle secret sanitizer, React + `uPlot` web UI, static browser build, and Docker / distroless container profiles. |
-| **`v0.3.0`** | Planned | Live `rpc.discover` OpenRPC schema diffing against running `Zebra` and `Zallet` nodes, plus exportable side-by-side schema diff reports. |
+| **`v0.2.0`** | Shipped | 163-entry `zcashd 6.20.0 -> Z3` catalog (`135` legacy RPCs + `19` Zebra/Zallet RPCs + `9` ZMQ/REST/notify hooks + `zcashd-compat` markers), polyglot CLI + SARIF v2.1.0 exporter, `O(N)` Z3 config and support-bundle secret sanitizer, React + `uPlot` web UI, static browser build, and Docker / distroless container profiles. |
+| **`v0.3.0`** | **Current** | Live `rpc.discover` OpenRPC schema diffing against running `Zebra` and `Zallet` nodes, CLI `--schema-diff`, offline `rpc.discover.json` drop/paste inspector, exportable Markdown / JSON reports, and post-NU8 consensus branch + shielded value-pools HUD (`ConsensusPoolsBar`). |
 | **`v0.4.0`** | Planned | Multi-node fleet comparison (tip height, peer count, consensus branch divergence) and local webhook dispatchers (Z3 AlertManager `:9093`, Matrix, Signal-CLI). |
+
+## Shipped in `v0.3.0`
+
+- **Live OpenRPC Schema Diff (`rpc.discover`):**
+  - Cycle-safe OpenRPC parser and catalog diff engine (`openRpcDiff.ts`) classifying methods into `matched`, `planned_now_live`, `undocumented_live`, and `missing_on_live` with parameter signatures.
+  - Zero-SSRF pinned `POST /api/v1/migration/schema-diff` endpoint and `z3-probe check --schema-diff` CLI flag with `not_configured`, `HTTP 401/403` (`degraded`), JSON-RPC `-32601` (`unsupported_method`), credential redaction, and a 15s cache in `PUBLIC_READONLY_DEMO` mode.
+  - Offline-ready `LiveSchemaDiffPanel` in `#migration?view=schema-diff` supporting live daemon probes, drag-and-drop / pasted `rpc.discover.json` files in `VITE_STATIC_DEMO=true` builds, and `.md` / `.json` report export.
+- **Post-NU8 Consensus & Shielded Value-Pools HUD (`ConsensusPoolsBar`):**
+  - Zero-extra-RPC parsing of `consensus.chaintip`, `consensus.nextblock`, and `valuePools` (`transparent`, `sprout`, `sapling`, `orchard`, `ironwood` / `lockbox`) from Zebra `getblockchaininfo`, paired with Zebra-vs-Zaino consensus branch divergence indicators on `#overview`.
 
 ## Shipped in `v0.2.0`
 
@@ -25,9 +34,10 @@ Milestones track upstream [`ZcashFoundation/z3`](https://github.com/ZcashFoundat
   - Linear-time `O(N)` redaction across `zebrad.toml`, `zaino.toml`, `zallet.toml`, `zcash.conf`, logs, and telemetry `errorMessage` fields (`AGE-SECRET-KEY-1...`, `.cookie`, `[[rpc.auth]]` `pwhash`, PEM/PGP/`age` armored blocks, BIP-39 mnemonics, ZIP-32 fingerprints, Zcash viewing/spending keys and addresses, home paths, `.onion`, IPv4/IPv6).
   - Local-asset dark UI with dual `uPlot` charts, `Cmd+K` 163-entry palette, multi-file folder drop, screen-share input masking, and `VITE_STATIC_DEMO=true` static builds.
 
-## Next Up (`v0.3.0` – `v0.4.0`)
+## Next Up (`v0.4.0`)
 
-- [ ] **Live OpenRPC Schema Diff (`rpc.discover`):** Query `rpc.discover` on reachable `Zebra` (`7.0+` / `8.x`) and `Zallet` (`0.1.0-beta.*`) endpoints and compare live method signatures against the bundled catalog.
+- [x] **Live OpenRPC Schema Diff (`rpc.discover`):** Query `rpc.discover` on reachable `Zebra` (`7.0+` / `8.x`) and `Zallet` (`0.1.0-beta.*`) endpoints and compare live method signatures against the bundled catalog.
+- [x] **Post-NU8 Consensus & Value-Pool Telemetry:** Inspect active consensus branch IDs, Zebra/Zaino branch alignment, and transparent/shielded value-pool totals directly from `getblockchaininfo`.
 - [ ] **Multi-Node Tip Comparison:** Compare tip hashes, block heights, and consensus branch IDs across primary and backup Z3 nodes to surface chain splits or stalled indexers.
 - [ ] **Local Alert Webhooks:** Dispatch lag and daemon-offline notifications to local Z3 AlertManager (`:9093`) or self-hosted endpoints.
-- [ ] **Tor Hidden-Service & Network Upgrade Probes:** Optional `.onion` reachability checks via local SOCKS5 proxy and post-NU8 value-pool / consensus telemetry inspection.
+- [ ] **Tor Hidden-Service Probes:** Optional `.onion` reachability checks via local SOCKS5 proxy.

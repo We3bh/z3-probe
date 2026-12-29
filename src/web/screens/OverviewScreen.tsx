@@ -1,6 +1,7 @@
 import { useState } from "react";
 import type { Z3HealthSnapshot } from "../../shared/contracts.ts";
 import { UPlotTelemetryCharts } from "../components/UPlotTelemetryCharts.tsx";
+import { ConsensusPoolsBar } from "../features/overview/ConsensusPoolsBar.tsx";
 import { DaemonHealthCards } from "../features/overview/DaemonHealthCards.tsx";
 import { PrometheusMetricsDrawer } from "../features/overview/PrometheusMetricsDrawer.tsx";
 import { UptimeStripSection } from "../features/overview/UptimeStripSection.tsx";
@@ -48,6 +49,8 @@ export function OverviewScreen({
         lagTone={lagTone}
         isStaticDemo={isStaticDemo}
       />
+
+      <ConsensusPoolsBar snapshot={snapshot} />
 
       <DaemonHealthCards
         snapshot={snapshot}
