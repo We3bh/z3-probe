@@ -1,4 +1,4 @@
-import { RotateCcw } from "lucide-react";
+import { RefreshCw } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import uPlot from "uplot";
 import { fmtNum } from "../lib/fileDrop.ts";
@@ -385,7 +385,7 @@ export function UPlotTelemetryCharts({
               onClick={resetZoom}
               className="inline-flex items-center gap-1.5 rounded-lg border border-[#F4B728]/45 bg-[#F4B728]/12 px-2.5 py-1.5 font-mono text-xs font-medium text-[#F4B728] transition-colors hover:bg-[#F4B728]/20"
             >
-              <RotateCcw className="h-3.5 w-3.5" />
+              <RefreshCw className="h-3.5 w-3.5" />
               <span>Reset Zoom</span>
             </button>
           )}

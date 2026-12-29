@@ -10,6 +10,7 @@ import type { MigrationAnalyzer } from "../migration/migrationAnalyzer.ts";
 import { RPC_MIGRATION_CATALOG } from "../migration/rpcCatalog.ts";
 import type { Z3Poller } from "../poller/z3Poller.ts";
 import type { RingBufferStore } from "../store/ringBufferStore.ts";
+import { IndexerParityRunner } from "./indexerParityRunner.ts";
 import { extractClientIp, SlidingWindowRateLimiter } from "./rateLimiter.ts";
 import {
   BundleRequestSchema,
@@ -20,6 +21,7 @@ import {
   filterCatalogRules,
   HistoryQuerySchema,
   hasForbiddenTargetOverride,
+  IndexerParityBodySchema,
   MigrationCheckBodySchema,
   parseJsonSafe,
   resolveConfig,
@@ -40,6 +42,7 @@ export interface CockpitAppDeps {
   sanitizer: BundleSanitizer;
   catalog?: readonly RpcMigrationRule[];
   smokeTestClients?: SmokeTestClients;
+  parityRunner?: IndexerParityRunner;
   config?: CockpitSecurityConfig;
 }
 
@@ -52,6 +55,8 @@ export interface CockpitAppHandle {
 export function createCockpitAppWithHandle(deps: CockpitAppDeps): CockpitAppHandle {
   const config = resolveConfig(deps.config);
   const catalog = deps.catalog ?? RPC_MIGRATION_CATALOG;
+  const parityRunner =
+    deps.parityRunner ?? new IndexerParityRunner({ publicReadonlyDemo: config.publicReadonlyDemo });
   const app = new Hono();
   const rateLimiter = config.publicReadonlyDemo
     ? new SlidingWindowRateLimiter(config.rateLimitWindowMs)
@@ -106,6 +111,7 @@ export function createCockpitAppWithHandle(deps: CockpitAppDeps): CockpitAppHand
   });
   app.use("/api/v1/migration/check", jsonBodyLimit);
   app.use("/api/v1/migration/schema-diff", jsonBodyLimit);
+  app.use("/api/v1/indexer/parity", jsonBodyLimit);
   app.use("/api/v1/bundle", jsonBodyLimit);
 
   // 4. Declarative API Routes
@@ -224,6 +230,38 @@ export function createCockpitAppWithHandle(deps: CockpitAppDeps): CockpitAppHand
       publicReadonlyDemo: config.publicReadonlyDemo,
       cache: schemaDiffCache,
     });
+    return c.json(result, 200);
+  });
+
+  app.post("/api/v1/indexer/parity", async (c) => {
+    const jsonRes = await parseJsonSafe(c);
+    if (!jsonRes.ok) return jsonRes.response;
+
+    const forbiddenField = hasForbiddenTargetOverride(c, jsonRes.data);
+    if (forbiddenField) {
+      const status = config.publicReadonlyDemo ? 403 : 400;
+      return c.json(
+        {
+          error: `User-supplied target field "${forbiddenField}" is forbidden (zero-SSRF pinned targets only)`,
+          code: "SSRF_TARGET_FORBIDDEN",
+        },
+        status,
+      );
+    }
+
+    const parsed = IndexerParityBodySchema.safeParse(jsonRes.data);
+    if (!parsed.success) {
+      return c.json(
+        {
+          error: "Invalid indexer parity payload",
+          code: "VALIDATION_ERROR",
+          issues: parsed.error.issues,
+        },
+        400,
+      );
+    }
+
+    const result = await parityRunner.runPinnedParityCheck(parsed.data);
     return c.json(result, 200);
   });
 

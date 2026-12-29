@@ -1,4 +1,4 @@
-import { ArrowRight, CornerDownLeft, Search, Terminal } from "lucide-react";
+import { FileCode2, Search } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { CockpitTab } from "../App.tsx";
 import {
@@ -333,7 +333,7 @@ export function CmdkPalette({ open, onClose, onSelectMethod, onNavigateTab }: Cm
                   >
                     <div className="min-w-0">
                       <div className="flex items-center gap-1.5">
-                        <Terminal className="h-3.5 w-3.5 shrink-0 text-[#F4B728]" />
+                        <FileCode2 className="h-3.5 w-3.5 shrink-0 text-[#F4B728]" />
                         <span className="truncate font-mono text-xs font-semibold">
                           {entry.method}
                         </span>
@@ -427,7 +427,7 @@ export function CmdkPalette({ open, onClose, onSelectMethod, onNavigateTab }: Cm
                 className="mt-4 inline-flex w-full items-center justify-center gap-2 rounded-md bg-[#F4B728] px-3 py-2 text-xs font-semibold text-zinc-950 transition-colors hover:bg-[#f7c548]"
               >
                 <span>Test "{selectedEntry.method}" in Migration Verifier</span>
-                <ArrowRight className="h-3.5 w-3.5" />
+                <Search className="h-3.5 w-3.5" />
               </button>
             )}
           </div>
@@ -436,9 +436,7 @@ export function CmdkPalette({ open, onClose, onSelectMethod, onNavigateTab }: Cm
         <div className="flex items-center justify-between border-t border-[#23232B] bg-[#0A0A0D] px-4 py-2 font-mono text-[11px] text-zinc-500">
           <div className="flex items-center gap-3">
             <span>↑↓ Navigate</span>
-            <span className="inline-flex items-center gap-1">
-              <CornerDownLeft className="h-3 w-3" /> Inspect in Verifier
-            </span>
+            <span>↵ Inspect in Verifier</span>
             <span>ESC Close</span>
           </div>
           <span>Local Catalog · 154 RPCs + 9 Hooks</span>

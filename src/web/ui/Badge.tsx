@@ -1,4 +1,4 @@
-import { Check, Copy } from "lucide-react";
+import { Check, FileCode2 } from "lucide-react";
 import { type ReactNode, useState } from "react";
 import type { DaemonConnectivity, MigrationRuleStatus } from "../../shared/contracts.ts";
 import { copyTextWithFlag } from "../lib/fileDrop.ts";
@@ -57,6 +57,27 @@ export const statusMeta = (
               "border-rose-500/40 bg-rose-500/15 text-rose-300",
             ];
 
+export const SEC_BTN =
+  "inline-flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-1.5 font-mono text-xs text-zinc-200 hover:border-[#F4B728]/50 hover:text-[#F4B728]";
+export const PRI_BTN =
+  "inline-flex items-center gap-1.5 rounded-lg bg-[#F4B728] px-3 py-1.5 font-mono text-xs font-semibold text-zinc-950 hover:bg-[#f7c548]";
+
+export const ActionBtn = ({
+  onClick,
+  cls,
+  disabled,
+  children,
+}: {
+  readonly onClick: () => void;
+  readonly cls: string;
+  readonly disabled?: boolean;
+  readonly children: ReactNode;
+}) => (
+  <button type="button" onClick={onClick} disabled={disabled} className={cls}>
+    {children}
+  </button>
+);
+
 export function ConnectivityPill({ status }: { readonly status: DaemonConnectivity }) {
   const [label, dotCls, pillCls] = CONN_META[status];
   return (
@@ -108,7 +129,7 @@ export function CopyBtn({
         </>
       ) : (
         <>
-          {icon ?? <Copy className={copyCls} />}
+          {icon ?? <FileCode2 className={copyCls} />}
           <span>{label}</span>
         </>
       )}

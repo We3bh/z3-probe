@@ -1,4 +1,4 @@
-import { Activity, Clock, Cpu, Database, Gauge, Layers, Lock, Network, Wallet } from "lucide-react";
+import { Activity, Lock } from "lucide-react";
 import type { ReactNode } from "react";
 import type { DaemonConnectivity, Z3HealthSnapshot } from "../../../shared/contracts.ts";
 import { fmtNum } from "../../lib/fileDrop.ts";
@@ -101,7 +101,7 @@ export function DaemonHealthCards({
     <section aria-label="Z3 Daemon Health Cards" className="grid grid-cols-1 gap-4 lg:grid-cols-3">
       {renderCard(
         "inline-flex h-8 w-8 items-center justify-center rounded-lg border border-[#F4B728]/30 bg-[#F4B728]/10 text-[#F4B728]",
-        <Cpu className="h-4 w-4" />,
+        <Activity className="h-4 w-4" />,
         "Zebra Validator",
         "JSON-RPC :8232/:18232 · Metrics :9999",
         z?.connectivity ?? "offline",
@@ -130,7 +130,7 @@ export function DaemonHealthCards({
         <div className="mt-3 space-y-1.5">
           <div className="flex items-center justify-between font-mono text-[11px] text-zinc-400 tabular-nums">
             <span className="inline-flex items-center gap-1.5">
-              <Network className="h-3 w-3 text-[#F4B728]" />
+              <Activity className="h-3 w-3 text-[#F4B728]" />
               Verify: {syncPct.toFixed(2)}%
             </span>
             <span>
@@ -172,7 +172,7 @@ export function DaemonHealthCards({
             className={`inline-flex w-full items-center justify-between rounded-lg border px-2.5 py-1.5 text-left font-mono text-[11px] transition-colors ${prometheusOpen ? "border-[#F4B728]/50 bg-[#F4B728]/15 text-[#F4B728]" : "border-zinc-800 bg-[#0C0C0F] text-zinc-300 hover:border-[#F4B728]/40 hover:text-zinc-100"}`}
           >
             <span className="inline-flex items-center gap-1.5">
-              <Gauge className="h-3.5 w-3.5 text-[#F4B728]" />
+              <Activity className="h-3.5 w-3.5 text-[#F4B728]" />
               <span>Prometheus :9999 Inspector</span>
             </span>
             <span className="rounded bg-zinc-900 px-1.5 py-0.5 text-[10px] text-zinc-300 tabular-nums">
@@ -184,7 +184,7 @@ export function DaemonHealthCards({
 
       {renderCard(
         "inline-flex h-8 w-8 items-center justify-center rounded-lg border border-sky-500/30 bg-sky-500/10 text-sky-400",
-        <Database className="h-4 w-4" />,
+        <Activity className="h-4 w-4" />,
         "Zaino Indexer",
         "ZIP-307 gRPC :8137 · JSON-RPC :8237",
         i?.connectivity ?? "offline",
@@ -228,7 +228,7 @@ export function DaemonHealthCards({
         <>
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="inline-flex items-center gap-1.5">
-              <Layers className="h-3.5 w-3.5 text-sky-400" />
+              <Activity className="h-3.5 w-3.5 text-sky-400" />
               CompactTxStreamer
             </span>
             {probeBtn("Copy grpcurl", ZAINO_PROBE_CMD)}
@@ -243,7 +243,7 @@ export function DaemonHealthCards({
 
       {renderCard(
         "inline-flex h-8 w-8 items-center justify-center rounded-lg border border-purple-500/30 bg-purple-500/10 text-purple-400",
-        <Wallet className="h-4 w-4" />,
+        <Lock className="h-4 w-4" />,
         "Zallet Wallet",
         "Optional JSON-RPC :28232 (.cookie / Basic)",
         w?.connectivity ?? "not_configured",
@@ -311,7 +311,6 @@ export function DaemonHealthCards({
           <div className="flex items-center justify-between text-zinc-500">
             <span>Read-only allowlist: getwalletstatus</span>
             <span className="inline-flex items-center gap-1">
-              <Clock className="h-3 w-3" />
               <Activity className="h-3 w-3" />
             </span>
           </div>

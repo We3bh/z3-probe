@@ -56,6 +56,10 @@ const SSRF_FORBIDDEN_FIELDS = [
   "targets",
   "smokeTestTarget",
   "smokeTestUrls",
+  "legacyTarget",
+  "legacyGrpcTarget",
+  "targetGrpcTarget",
+  "lightwalletdTarget",
 ] as const;
 
 export const DISALLOWED_KEYS = new Set(["__proto__", "constructor", "prototype"]);
@@ -86,6 +90,13 @@ export const MigrationCheckBodySchema = z
 export const SchemaDiffBodySchema = z
   .object({
     service: z.enum(["zebra", "zallet", "all"]).optional().default("all"),
+  })
+  .strict();
+
+export const IndexerParityBodySchema = z
+  .object({
+    checkHeight: z.number().int().nonnegative().max(50_000_000).optional(),
+    maxAllowedLagBlocks: z.number().int().min(0).max(10_000).optional(),
   })
   .strict();
 

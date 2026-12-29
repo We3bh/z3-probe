@@ -3,6 +3,7 @@ import { type Dirent, realpathSync, type Stats } from "node:fs";
 import { open, readdir, readFile, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { runCliIndexerComparison } from "../server/api/indexerParityRunner.ts";
 import { runPinnedSchemaDiff, type SchemaDiffResult } from "../server/api/schemaDiffRunner.ts";
 import { ZainoGrpcClient } from "../server/clients/zainoClient.ts";
 import { ZalletRpcClient } from "../server/clients/zalletClient.ts";
@@ -27,9 +28,13 @@ import {
   type SmokeTestReport,
 } from "../shared/contracts.ts";
 import { buildSarifReport } from "../shared/migration/formatters.ts";
+import {
+  formatIndexerParityJson,
+  formatIndexerParityMarkdown,
+} from "../shared/migration/indexerParity.ts";
 import { formatOpenRpcDiffMarkdown } from "../shared/migration/openRpcDiff.ts";
 
-export const CLI_VERSION = "0.3.0";
+export const CLI_VERSION = "0.4.0";
 
 export type OutputFormat = "md" | "json" | "sarif";
 export type FailOnPolicy = "removed" | "changed" | "deprecated" | "all" | "none";
@@ -108,11 +113,15 @@ const MAX_SCAN_FILE_BYTES = 2 * 1024 * 1024;
 const CHECK_USAGE =
   "Usage: z3-probe check [<file-or-dir|->] [--format md|json|sarif] [--fail-on removed|changed|deprecated|all|none] [--fail-on-deprecated] [--strict] [--smoke-test] [--schema-diff] [--zebra-url <url>] [--zaino-target <host:port>] [--zallet-url <url>] [--zebra-cookie <path>] [--zallet-cookie <path>] [-o|--output <path>]";
 
+const COMPARE_INDEXER_USAGE =
+  "Usage: z3-probe compare-indexer [--legacy <host:port>] [--zaino|--target <host:port>] [--height <uint>] [--max-lag <uint>] [--timeout-ms <uint>] [--legacy-tls] [--zaino-tls|--target-tls] [--strict] [--format md|json] [-o|--output <path>]";
+
 const HELP_TEXT = `z3-probe v${CLI_VERSION} - Read-only Z3 observability & zcashd -> Z3 migration CLI
 
 Commands:
   serve                        Start the read-only Z3 cockpit HTTP/SSE server
   check [<file-or-dir|->]      Audit legacy zcashd RPC/REST/ZMQ/notify usage or live OpenRPC schemas
+  compare-indexer              Compare read-only ZIP-307 parity between legacy lightwalletd and Zaino
 
 Check Options:
   --format <md|json|sarif>     Output format (default: md)
@@ -129,6 +138,18 @@ Check Options:
   -o, --output <path>          Write report output to a file
   -h, --help                   Show this help message
   -v, --version                Show CLI version
+
+Compare-Indexer Options:
+  --legacy <host:port>         Legacy lightwalletd gRPC endpoint (fallback: LEGACY_LIGHTWALLETD_GRPC_TARGET)
+  --zaino, --target <host:port> Target Zaino gRPC endpoint (fallback: ZAINO_GRPC_TARGET or 127.0.0.1:8137)
+  --height <uint>              Explicit block height for GetBlock & GetTreeState parity checks
+  --max-lag <uint>             Max allowed tip height delta before warning (default: 2)
+  --timeout-ms <uint>          Per-RPC gRPC deadline in milliseconds (default: 3500)
+  --legacy-tls                 Use TLS credentials for legacy lightwalletd gRPC probe
+  --zaino-tls, --target-tls    Use TLS credentials for target Zaino gRPC probe
+  --strict                     Exit 1 when target verdict is lagging (in addition to diverged/unreachable)
+  --format <md|json>           Output format (default: md)
+  -o, --output <path>          Write parity report to a file
 `;
 
 function toPosixRelative(baseDir: string, filePath: string): string {
@@ -601,6 +622,139 @@ function shouldFailAudit(
   }
 }
 
+interface ParsedCompareIndexerArgs {
+  legacyTarget?: string;
+  zainoTarget?: string;
+  checkHeight?: number;
+  maxAllowedLagBlocks?: number;
+  timeoutMs?: number;
+  legacyUseTls: boolean;
+  zainoUseTls: boolean;
+  strict: boolean;
+  format: "md" | "json";
+  outputPath?: string;
+  help: boolean;
+}
+
+function parseNonNegativeUint(raw: string | null): number | null {
+  if (raw === null || !/^\d+$/.test(raw.trim())) return null;
+  const parsed = Number(raw.trim());
+  return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : null;
+}
+
+function parseCompareIndexerArgs(
+  args: readonly string[],
+): { ok: true; value: ParsedCompareIndexerArgs } | { ok: false; error: string } {
+  const parsed: ParsedCompareIndexerArgs = {
+    legacyUseTls: false,
+    zainoUseTls: false,
+    strict: false,
+    format: "md",
+    help: false,
+  };
+
+  for (let i = 0; i < args.length; i += 1) {
+    const raw = args[i]!;
+    if (raw === "-h" || raw === "--help") {
+      parsed.help = true;
+      continue;
+    }
+    if (raw === "--legacy-tls") {
+      parsed.legacyUseTls = true;
+      continue;
+    }
+    if (raw === "--zaino-tls" || raw === "--target-tls") {
+      parsed.zainoUseTls = true;
+      continue;
+    }
+    if (raw === "--strict") {
+      parsed.strict = true;
+      continue;
+    }
+    if (!raw.startsWith("-")) {
+      return {
+        ok: false,
+        error: `Unexpected positional argument "${raw}".\n${COMPARE_INDEXER_USAGE}`,
+      };
+    }
+
+    const eqIdx = raw.indexOf("=");
+    const flag = eqIdx >= 0 ? raw.slice(0, eqIdx) : raw;
+    const inlineVal = eqIdx >= 0 ? raw.slice(eqIdx + 1) : undefined;
+
+    const readValue = (): string | null => {
+      if (inlineVal !== undefined) {
+        return inlineVal.length > 0 ? inlineVal : null;
+      }
+      if (i + 1 >= args.length) return null;
+      i += 1;
+      return args[i]!;
+    };
+
+    switch (flag) {
+      case "--legacy": {
+        const val = readValue();
+        if (val === null) return { ok: false, error: "Missing value for --legacy." };
+        parsed.legacyTarget = val;
+        break;
+      }
+      case "--zaino":
+      case "--target": {
+        const val = readValue();
+        if (val === null) return { ok: false, error: `Missing value for ${flag}.` };
+        parsed.zainoTarget = val;
+        break;
+      }
+      case "--height": {
+        const val = parseNonNegativeUint(readValue());
+        if (val === null) {
+          return { ok: false, error: "Invalid --height; expected a non-negative integer." };
+        }
+        parsed.checkHeight = val;
+        break;
+      }
+      case "--max-lag": {
+        const val = parseNonNegativeUint(readValue());
+        if (val === null) {
+          return { ok: false, error: "Invalid --max-lag; expected a non-negative integer." };
+        }
+        parsed.maxAllowedLagBlocks = val;
+        break;
+      }
+      case "--timeout-ms": {
+        const val = parseNonNegativeUint(readValue());
+        if (val === null || val <= 0) {
+          return { ok: false, error: "Invalid --timeout-ms; expected a positive integer." };
+        }
+        parsed.timeoutMs = val;
+        break;
+      }
+      case "--format": {
+        const val = readValue();
+        if (val !== "md" && val !== "json") {
+          return {
+            ok: false,
+            error: `Invalid --format "${val ?? ""}" for compare-indexer. Expected: md or json.`,
+          };
+        }
+        parsed.format = val;
+        break;
+      }
+      case "-o":
+      case "--output": {
+        const val = readValue();
+        if (val === null) return { ok: false, error: `Missing value for ${flag}.` };
+        parsed.outputPath = val;
+        break;
+      }
+      default:
+        return { ok: false, error: `Unknown option "${flag}".\n${COMPARE_INDEXER_USAGE}` };
+    }
+  }
+
+  return { ok: true, value: parsed };
+}
+
 export async function runCli(
   argv: readonly string[],
   io: CliIo = {
@@ -627,7 +781,7 @@ export async function runCli(
     }
     if (rest.length > 0) {
       io.stderr(
-        `Unknown arguments for "serve": ${rest.join(" ")}.\nCommands: serve | check <file-or-dir|->\n`,
+        `Unknown arguments for "serve": ${rest.join(" ")}.\nCommands: serve | check <file-or-dir|-> | compare-indexer\n`,
       );
       return 2;
     }
@@ -635,8 +789,66 @@ export async function runCli(
     return 0;
   }
 
+  if (command === "compare-indexer") {
+    const cmpParsed = parseCompareIndexerArgs(rest);
+    if (!cmpParsed.ok) {
+      io.stderr(`${cmpParsed.error}\n`);
+      return 2;
+    }
+    const cmpOpts = cmpParsed.value;
+    if (cmpOpts.help) {
+      io.stdout(`${COMPARE_INDEXER_USAGE}\n`);
+      return 0;
+    }
+
+    const legacyTarget = (
+      cmpOpts.legacyTarget ??
+      process.env.LEGACY_LIGHTWALLETD_GRPC_TARGET ??
+      ""
+    ).trim();
+    const zainoTarget = (
+      cmpOpts.zainoTarget ??
+      process.env.ZAINO_GRPC_TARGET ??
+      "127.0.0.1:8137"
+    ).trim();
+    const legacyUseTls = cmpOpts.legacyUseTls || process.env.LEGACY_LIGHTWALLETD_USE_TLS === "true";
+    const zainoUseTls = cmpOpts.zainoUseTls || process.env.ZAINO_USE_TLS === "true";
+
+    const parityReport = await runCliIndexerComparison({
+      legacyTarget,
+      zainoTarget,
+      checkHeight: cmpOpts.checkHeight,
+      maxAllowedLagBlocks: cmpOpts.maxAllowedLagBlocks,
+      timeoutMs: cmpOpts.timeoutMs,
+      legacyUseTls,
+      zainoUseTls,
+    });
+
+    const formatted =
+      cmpOpts.format === "json"
+        ? formatIndexerParityJson(parityReport)
+        : formatIndexerParityMarkdown(parityReport);
+
+    if (cmpOpts.outputPath) {
+      try {
+        await writeFile(cmpOpts.outputPath, formatted, "utf8");
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        io.stderr(`Cannot write output file "${cmpOpts.outputPath}": ${msg}\n`);
+        return 2;
+      }
+    }
+
+    io.stdout(formatted);
+    if (parityReport.verdict === "ready") return 0;
+    if (parityReport.verdict === "lagging" && !cmpOpts.strict) return 0;
+    return 1;
+  }
+
   if (command !== "check") {
-    io.stderr(`Unknown command "${command}".\nCommands: serve | check <file-or-dir|->\n`);
+    io.stderr(
+      `Unknown command "${command}".\nCommands: serve | check <file-or-dir|-> | compare-indexer\n`,
+    );
     return 2;
   }
 

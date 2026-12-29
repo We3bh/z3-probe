@@ -1,4 +1,4 @@
-import { Gauge, Search } from "lucide-react";
+import { Activity, Search } from "lucide-react";
 import { useMemo, useState } from "react";
 import { fmtNum } from "../../lib/fileDrop.ts";
 import { CloseBtn } from "../../ui/Modal.tsx";
@@ -31,7 +31,7 @@ export function PrometheusMetricsDrawer({ open, onClose, metrics }: PrometheusMe
     >
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#23232B] pb-3">
         <div className="flex items-center gap-2">
-          <Gauge className="h-4 w-4 text-[#F4B728]" />
+          <Activity className="h-4 w-4 text-[#F4B728]" />
           <h3 className="font-mono text-xs font-semibold text-zinc-100">
             Prometheus :9999 Inspector (Zebra Exporter Snapshot)
           </h3>

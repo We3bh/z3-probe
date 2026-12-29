@@ -1,6 +1,5 @@
 /**
  * OpenRPC (`rpc.discover`) parser and catalog diff engine for Zebra and Zallet.
- *
  * Browser-safe: zero Node.js runtime imports and zero external URLs.
  * Dual-licensed under MIT OR Apache-2.0.
  */
@@ -12,7 +11,6 @@ import {
 import type { MigrationRuleStatus } from "../contracts.ts";
 
 export type OpenRpcTargetService = "zebra" | "zallet";
-
 export type OpenRpcDiffCategory =
   "matched" | "planned_now_live" | "undocumented_live" | "missing_on_live";
 
@@ -105,350 +103,241 @@ export interface OpenRpcDiffReport {
 
 export const MAX_OPENRPC_REF_DEPTH = 8;
 
-const DISALLOWED_KEYS = new Set(["__proto__", "constructor", "prototype"]);
-const EXPECTED_LIVE_STATUSES = new Set<UpstreamDisposition>(["Done", "Partial", "Stub"]);
-
-// Legacy RPCs owned primarily by Zebra in the static catalog that Zallet also serves directly.
-const ZALLET_SHARED_METHODS = new Set([
+const BAD_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+const LIVE_SET = new Set<UpstreamDisposition>(["Done", "Partial", "Stub"]);
+const ZALLET_SHARED = new Set([
   "getrawtransaction",
   "validateaddress",
   "z_converttex",
   "z_listunifiedreceivers",
 ]);
 
-const MAX_METHODS = 2_048;
-const MAX_PARAMS_PER_METHOD = 64;
+const isObj = (v: unknown): v is Record<string, unknown> =>
+  typeof v === "object" && v !== null && !Array.isArray(v);
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
+const nonEmpty = (v: unknown): string | undefined =>
+  typeof v === "string" && v.trim().length > 0 ? v.trim() : undefined;
 
-function resolveLocalRef(
+function resolveRef(
   node: unknown,
   components: Record<string, unknown> | undefined,
   bucket: "methods" | "contentDescriptors" | "schemas",
   maxDepth = MAX_OPENRPC_REF_DEPTH,
   visited = new Set<string>(),
 ): Record<string, unknown> | null {
-  let current: unknown = node;
-
-  for (let depth = 0; depth <= maxDepth; depth += 1) {
-    if (!isRecord(current)) return null;
-    const rawRef = current["$ref"];
-    if (typeof rawRef !== "string") {
-      return current;
-    }
-
+  let cur: unknown = node;
+  const pfx = `#/components/${bucket}/`;
+  for (let d = 0; d <= maxDepth; d += 1) {
+    if (!isObj(cur)) return null;
+    const rawRef = cur.$ref;
+    if (typeof rawRef !== "string") return cur;
     const ref = rawRef.trim();
-    if (depth >= maxDepth || visited.has(ref) || !components) {
-      return null;
-    }
+    if (d >= maxDepth || visited.has(ref) || !components || !ref.startsWith(pfx)) return null;
     visited.add(ref);
-
-    const prefix = `#/components/${bucket}/`;
-    if (!ref.startsWith(prefix)) return null;
-    const key = ref.slice(prefix.length).trim();
-    if (!key || DISALLOWED_KEYS.has(key)) return null;
-
-    const table = components[bucket];
-    if (!isRecord(table) || !Object.hasOwn(table, key)) return null;
-    current = table[key];
+    const key = ref.slice(pfx.length).trim();
+    const tbl = components[bucket];
+    if (!key || BAD_KEYS.has(key) || !isObj(tbl) || !Object.hasOwn(tbl, key)) return null;
+    cur = tbl[key];
   }
-
   return null;
 }
 
-function extractSchemaType(
+function extractType(
   rawSchema: unknown,
   components: Record<string, unknown> | undefined,
   visited = new Set<string>(),
-  remainingDepth = MAX_OPENRPC_REF_DEPTH,
+  rem = MAX_OPENRPC_REF_DEPTH,
 ): string | undefined {
-  if (remainingDepth < 0) return undefined;
-  const schema = resolveLocalRef(rawSchema, components, "schemas", remainingDepth, visited);
-  if (!schema) return undefined;
-
-  const rawType = schema["type"];
-  if (typeof rawType === "string" && rawType.trim().length > 0) {
-    return rawType.trim();
+  if (rem < 0) return undefined;
+  const s = resolveRef(rawSchema, components, "schemas", rem, visited);
+  if (!s) return undefined;
+  const t = nonEmpty(s.type);
+  if (t) return t;
+  if (Array.isArray(s.type)) {
+    const parts = s.type.map(nonEmpty).filter((x): x is string => Boolean(x));
+    if (parts.length) return parts.join("|");
   }
-  if (Array.isArray(rawType)) {
-    const parts = rawType
-      .filter((item): item is string => typeof item === "string" && item.trim().length > 0)
-      .map((item) => item.trim());
-    if (parts.length > 0) return parts.join("|");
-  }
-  if (Array.isArray(schema["oneOf"]) || Array.isArray(schema["anyOf"])) {
-    return "union";
-  }
-  if (Array.isArray(schema["allOf"]) && schema["allOf"].length > 0 && remainingDepth > 0) {
-    return extractSchemaType(schema["allOf"][0], components, visited, remainingDepth - 1);
-  }
-  return undefined;
+  if (Array.isArray(s.oneOf) || Array.isArray(s.anyOf)) return "union";
+  return Array.isArray(s.allOf) && s.allOf.length > 0 && rem > 0
+    ? extractType(s.allOf[0], components, visited, rem - 1)
+    : undefined;
 }
 
-function extractParamSummary(
-  rawParam: unknown,
-  index: number,
-  components: Record<string, unknown> | undefined,
-): OpenRpcParamSummary | null {
-  const desc = resolveLocalRef(rawParam, components, "contentDescriptors");
-  if (!desc) return null;
-
-  const rawName = typeof desc["name"] === "string" ? desc["name"].trim() : `arg${index}`;
-  if (!rawName || DISALLOWED_KEYS.has(rawName)) return null;
-
-  const schemaType = extractSchemaType(desc["schema"], components);
-  return {
-    name: rawName,
-    required: desc["required"] === true,
-    ...(schemaType ? { schemaType } : {}),
-  };
-}
-
-function unwrapJsonRpcEnvelope(input: unknown): Record<string, unknown> {
+function unwrapEnvelope(input: unknown): Record<string, unknown> {
   let parsed = input;
   if (typeof parsed === "string") {
-    const trimmed = parsed.trim();
-    if (!trimmed) {
-      throw new Error("Empty OpenRPC payload");
-    }
+    const t = parsed.trim();
+    if (!t) throw new Error("Empty OpenRPC payload");
     try {
-      parsed = JSON.parse(trimmed);
+      parsed = JSON.parse(t);
     } catch {
       throw new Error("Malformed JSON in OpenRPC payload");
     }
   }
-
-  if (!isRecord(parsed)) {
-    throw new Error("Invalid OpenRPC document: root payload must be a JSON object");
+  if (!isObj(parsed)) throw new Error("Invalid OpenRPC document: root must be an object");
+  if (isObj(parsed.error)) {
+    throw new Error(
+      `JSON-RPC error ${typeof parsed.error.code === "number" ? parsed.error.code : "unknown"}: ${typeof parsed.error.message === "string" ? parsed.error.message : "RPC error"}`,
+    );
   }
-
-  if (isRecord(parsed["error"])) {
-    const errObj = parsed["error"];
-    const code = typeof errObj["code"] === "number" ? errObj["code"] : "unknown";
-    const msg = typeof errObj["message"] === "string" ? errObj["message"] : "RPC error";
-    throw new Error(`JSON-RPC error ${code}: ${msg}`);
-  }
-
-  if (isRecord(parsed["result"]) && Array.isArray(parsed["result"]["methods"])) {
-    return parsed["result"];
-  }
-
-  return parsed;
+  return isObj(parsed.result) && Array.isArray(parsed.result.methods) ? parsed.result : parsed;
 }
 
 export function parseOpenRpcDocument(rawInput: unknown): ParsedOpenRpcDocument {
-  const doc = unwrapJsonRpcEnvelope(rawInput);
-  const rawMethods = doc["methods"];
-  if (!Array.isArray(rawMethods)) {
+  const doc = unwrapEnvelope(rawInput);
+  if (!Array.isArray(doc.methods)) {
     throw new Error("Invalid OpenRPC document: missing 'methods' array");
   }
-
-  const openrpcVersion =
-    typeof doc["openrpc"] === "string" && doc["openrpc"].trim().length > 0
-      ? doc["openrpc"].trim()
-      : "unknown";
-  const info = isRecord(doc["info"]) ? doc["info"] : undefined;
-  const title =
-    info && typeof info["title"] === "string" && info["title"].trim().length > 0
-      ? info["title"].trim()
-      : "OpenRPC Endpoint";
-  const daemonVersion =
-    info && typeof info["version"] === "string" && info["version"].trim().length > 0
-      ? info["version"].trim()
-      : "unknown";
-  const components = isRecord(doc["components"]) ? doc["components"] : undefined;
-
-  const seenNames = new Set<string>();
+  const info = isObj(doc.info) ? doc.info : undefined;
+  const components = isObj(doc.components) ? doc.components : undefined;
+  const seen = new Set<string>();
   const methods: OpenRpcLiveMethod[] = [];
-  const limit = Math.min(rawMethods.length, MAX_METHODS);
+  const lim = Math.min(doc.methods.length, 2048);
 
-  for (let i = 0; i < limit; i += 1) {
-    const resolved = resolveLocalRef(rawMethods[i], components, "methods");
-    if (!resolved) continue;
+  for (let i = 0; i < lim; i += 1) {
+    const res = resolveRef(doc.methods[i], components, "methods");
+    const name = res ? nonEmpty(res.name) : undefined;
+    if (!res || !name || BAD_KEYS.has(name) || seen.has(name)) continue;
+    seen.add(name);
 
-    const rawName = typeof resolved["name"] === "string" ? resolved["name"].trim() : "";
-    if (!rawName || DISALLOWED_KEYS.has(rawName) || seenNames.has(rawName)) continue;
-    seenNames.add(rawName);
-
-    const rawParams = Array.isArray(resolved["params"]) ? resolved["params"] : [];
+    const rawParams = Array.isArray(res.params) ? res.params : [];
     const params: OpenRpcParamSummary[] = [];
-    const paramLimit = Math.min(rawParams.length, MAX_PARAMS_PER_METHOD);
-    for (let p = 0; p < paramLimit; p += 1) {
-      const summary = extractParamSummary(rawParams[p], p, components);
-      if (summary) params.push(summary);
+    for (let p = 0; p < Math.min(rawParams.length, 64); p += 1) {
+      const desc = resolveRef(rawParams[p], components, "contentDescriptors");
+      if (!desc) continue;
+      const pName = typeof desc.name === "string" ? desc.name.trim() : `arg${p}`;
+      if (!pName || BAD_KEYS.has(pName)) continue;
+      const schemaType = extractType(desc.schema, components);
+      params.push({
+        name: pName,
+        required: desc.required === true,
+        ...(schemaType ? { schemaType } : {}),
+      });
     }
 
-    const rawSummary =
-      typeof resolved["summary"] === "string" && resolved["summary"].trim().length > 0
-        ? resolved["summary"].trim()
-        : typeof resolved["description"] === "string" && resolved["description"].trim().length > 0
-          ? resolved["description"].trim()
-          : undefined;
-
-    const ps = resolved["paramStructure"];
-    const paramStructure =
-      ps === "by-position" || ps === "by-name" || ps === "either" ? ps : undefined;
-
-    const resultDesc = resolveLocalRef(resolved["result"], components, "contentDescriptors");
-    const resultType = resultDesc ? extractSchemaType(resultDesc["schema"], components) : undefined;
-    const requiredParamCount = params.reduce((acc, item) => acc + (item.required ? 1 : 0), 0);
+    const summary = nonEmpty(res.summary) ?? nonEmpty(res.description);
+    const ps = res.paramStructure;
+    const resDesc = resolveRef(res.result, components, "contentDescriptors");
+    const resultType = resDesc ? extractType(resDesc.schema, components) : undefined;
 
     methods.push({
-      name: rawName,
-      ...(rawSummary ? { summary: rawSummary } : {}),
-      ...(resolved["deprecated"] === true ? { deprecated: true } : {}),
-      ...(paramStructure ? { paramStructure } : {}),
+      name,
+      ...(summary ? { summary } : {}),
+      ...(res.deprecated === true ? { deprecated: true } : {}),
+      ...(ps === "by-position" || ps === "by-name" || ps === "either"
+        ? { paramStructure: ps }
+        : {}),
       paramCount: params.length,
-      requiredParamCount,
-      paramNames: params.map((item) => item.name),
+      requiredParamCount: params.reduce((a, x) => a + (x.required ? 1 : 0), 0),
+      paramNames: params.map((x) => x.name),
       params,
       ...(resultType ? { resultType } : {}),
     });
   }
 
   return {
-    openrpcVersion,
-    title,
-    daemonVersion,
+    openrpcVersion: nonEmpty(doc.openrpc) ?? "unknown",
+    title: (info && nonEmpty(info.title)) ?? "OpenRPC Endpoint",
+    daemonVersion: (info && nonEmpty(info.version)) ?? "unknown",
     methods,
   };
 }
 
-export function formatParamSignature(method: {
+export function formatParamSignature(m: {
   readonly paramNames: readonly string[];
   readonly params?: readonly OpenRpcParamSummary[];
 }): string {
-  if (method.params && method.params.length > 0) {
-    const args = method.params.map((p) => (p.required ? p.name : `${p.name}?`));
-    return `(${args.join(", ")})`;
-  }
-  if (method.paramNames.length === 0) return "()";
-  return `(${method.paramNames.join(", ")})`;
+  return m.params?.length
+    ? `(${m.params.map((p) => (p.required ? p.name : `${p.name}?`)).join(", ")})`
+    : `(${m.paramNames.join(", ")})`;
 }
 
 export function detectOpenRpcTargetService(
   doc: ParsedOpenRpcDocument,
   fallback: OpenRpcTargetService = "zebra",
 ): OpenRpcTargetService {
-  const titleLower = doc.title.toLowerCase();
-  if (titleLower.includes("zallet")) return "zallet";
-  if (titleLower.includes("zebra")) return "zebra";
-
+  const tl = doc.title.toLowerCase();
+  if (tl.includes("zallet")) return "zallet";
+  if (tl.includes("zebra")) return "zebra";
   const names = new Set(doc.methods.map((m) => m.name));
   if (names.has("getwalletstatus") || names.has("pczt_create") || names.has("z_listaccounts")) {
     return "zallet";
   }
-  if (names.has("getblockchaininfo") || names.has("getbestblockheightandhash")) {
-    return "zebra";
-  }
-  return fallback;
+  return names.has("getblockchaininfo") || names.has("getbestblockheightandhash")
+    ? "zebra"
+    : fallback;
 }
 
 export function diffOpenRpcAgainstCatalog(
   rawDocument: unknown,
   service: OpenRpcTargetService,
-  options?: {
-    readonly catalog?: readonly Z3CatalogEntry[];
-    readonly nowIso?: string;
-  },
+  options?: { readonly catalog?: readonly Z3CatalogEntry[]; readonly nowIso?: string },
 ): OpenRpcDiffReport {
   const parsed = parseOpenRpcDocument(rawDocument);
   const catalog = options?.catalog ?? Z3_FULL_CATALOG;
   const generatedAtIso = options?.nowIso ?? new Date().toISOString();
 
-  const ownedByMethod = new Map<string, Z3CatalogEntry>();
-  const sharedByMethod = new Map<string, Z3CatalogEntry>();
-  const retiredByMethod = new Map<string, Z3CatalogEntry>();
-  const expectedLiveEntries: Z3CatalogEntry[] = [];
+  const owned = new Map<string, Z3CatalogEntry>();
+  const shared = new Map<string, Z3CatalogEntry>();
+  const retired = new Map<string, Z3CatalogEntry>();
+  const expectedLive: Z3CatalogEntry[] = [];
 
-  for (const entry of catalog) {
-    if (entry.origin === "integration") continue;
-    if (entry.upstreamOwner === service) {
-      ownedByMethod.set(entry.method, entry);
-      if (EXPECTED_LIVE_STATUSES.has(entry.upstreamStatus)) {
-        expectedLiveEntries.push(entry);
-      }
-    } else if (
-      service === "zallet" &&
-      entry.upstreamOwner === "zebra" &&
-      ZALLET_SHARED_METHODS.has(entry.method)
-    ) {
-      sharedByMethod.set(entry.method, entry);
-    } else if (entry.upstreamOwner === "none" || entry.upstreamOwner === "zaino") {
-      retiredByMethod.set(entry.method, entry);
+  for (const e of catalog) {
+    if (e.origin === "integration") continue;
+    if (e.upstreamOwner === service) {
+      owned.set(e.method, e);
+      if (LIVE_SET.has(e.upstreamStatus)) expectedLive.push(e);
+    } else if (service === "zallet" && e.upstreamOwner === "zebra" && ZALLET_SHARED.has(e.method)) {
+      shared.set(e.method, e);
+    } else if (e.upstreamOwner === "none" || e.upstreamOwner === "zaino") {
+      retired.set(e.method, e);
     }
   }
 
   const matched: OpenRpcCatalogDiffItem[] = [];
-  const plannedNowLive: OpenRpcCatalogDiffItem[] = [];
-  const undocumentedLive: OpenRpcUndocumentedItem[] = [];
-  const liveMethodNames = new Set<string>();
+  const planned_now_live: OpenRpcCatalogDiffItem[] = [];
+  const undocumented_live: OpenRpcUndocumentedItem[] = [];
+  const liveSet = new Set<string>();
+
+  const baseCat = (e: Z3CatalogEntry) => ({
+    method: e.method,
+    catalogId: e.id,
+    catalogStatus: e.upstreamStatus,
+    migrationStatus: e.status,
+    sinceVersion: e.sinceVersion,
+    isPartial: e.isPartial,
+    catalogSummary: e.summary,
+  });
+  const baseLive = (l: OpenRpcLiveMethod) => ({
+    method: l.name,
+    paramCount: l.paramCount,
+    requiredParamCount: l.requiredParamCount,
+    paramNames: l.paramNames,
+    params: l.params,
+    ...(l.summary ? { liveSummary: l.summary } : {}),
+    ...(l.deprecated ? { deprecated: true } : {}),
+  });
 
   for (const live of parsed.methods) {
-    liveMethodNames.add(live.name);
-    const catalogEntry =
-      ownedByMethod.get(live.name) ??
-      sharedByMethod.get(live.name) ??
-      retiredByMethod.get(live.name);
-
-    if (!catalogEntry) {
-      undocumentedLive.push({
-        category: "undocumented_live",
-        method: live.name,
-        paramCount: live.paramCount,
-        requiredParamCount: live.requiredParamCount,
-        paramNames: live.paramNames,
-        params: live.params,
-        ...(live.summary ? { liveSummary: live.summary } : {}),
-        ...(live.deprecated ? { deprecated: true } : {}),
-      });
+    liveSet.add(live.name);
+    const ce = owned.get(live.name) ?? shared.get(live.name) ?? retired.get(live.name);
+    if (!ce) {
+      undocumented_live.push({ category: "undocumented_live", ...baseLive(live) });
       continue;
     }
-
-    const category = EXPECTED_LIVE_STATUSES.has(catalogEntry.upstreamStatus)
-      ? "matched"
-      : "planned_now_live";
+    const category = LIVE_SET.has(ce.upstreamStatus) ? "matched" : "planned_now_live";
     const item: OpenRpcCatalogDiffItem = {
       category,
-      method: live.name,
-      catalogId: catalogEntry.id,
-      catalogStatus: catalogEntry.upstreamStatus,
-      migrationStatus: catalogEntry.status,
-      sinceVersion: catalogEntry.sinceVersion,
-      isPartial: catalogEntry.isPartial,
-      ...(catalogEntry.fieldDiffWarning ? { fieldDiffWarning: catalogEntry.fieldDiffWarning } : {}),
-      catalogSummary: catalogEntry.summary,
-      paramCount: live.paramCount,
-      requiredParamCount: live.requiredParamCount,
-      paramNames: live.paramNames,
-      params: live.params,
-      ...(live.summary ? { liveSummary: live.summary } : {}),
-      ...(live.deprecated ? { deprecated: true } : {}),
+      ...baseCat(ce),
+      ...(ce.fieldDiffWarning ? { fieldDiffWarning: ce.fieldDiffWarning } : {}),
+      ...baseLive(live),
     };
-
-    if (category === "matched") {
-      matched.push(item);
-    } else {
-      plannedNowLive.push(item);
-    }
+    (category === "matched" ? matched : planned_now_live).push(item);
   }
 
-  const missingOnLive: OpenRpcMissingItem[] = [];
-  for (const expected of expectedLiveEntries) {
-    if (liveMethodNames.has(expected.method)) continue;
-    missingOnLive.push({
-      category: "missing_on_live",
-      method: expected.method,
-      catalogId: expected.id,
-      catalogStatus: expected.upstreamStatus,
-      migrationStatus: expected.status,
-      sinceVersion: expected.sinceVersion,
-      isPartial: expected.isPartial,
-      catalogSummary: expected.summary,
-    });
-  }
+  const missing_on_live: OpenRpcMissingItem[] = expectedLive
+    .filter((e) => !liveSet.has(e.method))
+    .map((e) => ({ category: "missing_on_live", ...baseCat(e) }));
 
   return {
     service,
@@ -457,193 +346,104 @@ export function diffOpenRpcAgainstCatalog(
     daemonVersion: parsed.daemonVersion,
     generatedAtIso,
     liveMethodCount: parsed.methods.length,
-    catalogExpectedLiveCount: expectedLiveEntries.length,
+    catalogExpectedLiveCount: expectedLive.length,
     counts: {
       matched: matched.length,
-      planned_now_live: plannedNowLive.length,
-      undocumented_live: undocumentedLive.length,
-      missing_on_live: missingOnLive.length,
+      planned_now_live: planned_now_live.length,
+      undocumented_live: undocumented_live.length,
+      missing_on_live: missing_on_live.length,
     },
     matched,
-    planned_now_live: plannedNowLive,
-    undocumented_live: undocumentedLive,
-    missing_on_live: missingOnLive,
+    planned_now_live,
+    undocumented_live,
+    missing_on_live,
   };
 }
 
-function escapeMdCell(text: string): string {
-  return text
+const esc = (s: string) =>
+  s
     .replace(/\r?\n+/g, " ")
     .replace(/\|/g, "\\|")
     .trim();
-}
 
-export function formatOpenRpcDiffMarkdown(report: OpenRpcDiffReport): string {
-  const serviceLabel = report.service === "zebra" ? "Zebra" : "Zallet";
-  const lines: string[] = [
-    `# Z3 Live OpenRPC Schema Diff (\`rpc.discover\`): ${serviceLabel}`,
+export function formatOpenRpcDiffMarkdown(r: OpenRpcDiffReport): string {
+  const lines = [
+    `# Z3 Live OpenRPC Schema Diff (\`rpc.discover\`): ${r.service === "zebra" ? "Zebra" : "Zallet"}`,
     "",
-    `- Daemon: **${escapeMdCell(report.daemonTitle)}** (\`${escapeMdCell(report.daemonVersion)}\`, OpenRPC \`${escapeMdCell(report.openrpcVersion)}\`)`,
-    `- Live methods discovered: **${report.liveMethodCount}** (static catalog baseline: **${report.catalogExpectedLiveCount}** expected live)`,
-    `- Matched baseline RPCs: **${report.counts.matched}**`,
-    `- Planned / Deferred -> Now Live: **${report.counts.planned_now_live}**`,
-    `- Undocumented on Live: **${report.counts.undocumented_live}**`,
-    `- Missing on Live (feature-gated / older build): **${report.counts.missing_on_live}**`,
+    `- Daemon: **${esc(r.daemonTitle)}** (\`${esc(r.daemonVersion)}\`, OpenRPC \`${esc(r.openrpcVersion)}\`)`,
+    `- Methods: **${r.liveMethodCount}**/${r.catalogExpectedLiveCount} (${r.counts.matched} matched, ${r.counts.planned_now_live} planned->live, ${r.counts.undocumented_live} undocumented, ${r.counts.missing_on_live} missing)`,
   ];
-
-  if (report.planned_now_live.length > 0) {
-    lines.push(
-      "",
-      "## Planned / Deferred Catalog RPCs Now Live",
-      "",
-      "| Method & Params | Prior Catalog Status | Notes |",
-      "| :--- | :--- | :--- |",
-      ...report.planned_now_live.map(
-        (item) =>
-          `| \`${item.method}${formatParamSignature(item)}\` | \`${item.catalogStatus}\` | ${escapeMdCell(item.liveSummary ?? item.catalogSummary)} |`,
-      ),
-    );
-  }
-
-  if (report.undocumented_live.length > 0) {
-    lines.push(
-      "",
-      "## Undocumented Live RPCs (Not Yet in Static Catalog)",
-      "",
-      "| Method & Params | Required / Total Params | Live Summary |",
-      "| :--- | :--- | :--- |",
-      ...report.undocumented_live.map(
-        (item) =>
-          `| \`${item.method}${formatParamSignature(item)}\` | ${item.requiredParamCount} / ${item.paramCount} | ${escapeMdCell(item.liveSummary ?? "Exposed by live rpc.discover.")} |`,
-      ),
-    );
-  }
-
-  if (report.missing_on_live.length > 0) {
-    lines.push(
-      "",
-      "## Expected Catalog RPCs Absent on Live Daemon",
-      "",
-      "| Method | Catalog Status | Baseline Notes |",
-      "| :--- | :--- | :--- |",
-      ...report.missing_on_live.map(
-        (item) =>
-          `| \`${item.method}\` | \`${item.catalogStatus}\` | ${escapeMdCell(item.catalogSummary)} |`,
-      ),
-    );
-  }
-
-  if (report.matched.length > 0) {
-    lines.push(
-      "",
-      "## Matched Live RPCs",
-      "",
-      "| Method & Params | Catalog Status | Partial Field Diff |",
-      "| :--- | :--- | :--- |",
-      ...report.matched.map(
-        (item) =>
-          `| \`${item.method}${formatParamSignature(item)}\` | \`${item.catalogStatus}\` | ${item.isPartial ? "Yes" : "No"} |`,
-      ),
-    );
-  }
-
+  const tbl = (title: string, hdr: string, rows: string[]) => {
+    if (rows.length) lines.push("", `## ${title}`, "", hdr, "| :--- | :--- | :--- |", ...rows);
+  };
+  tbl(
+    "Planned Now Live",
+    "| Method | Status | Notes |",
+    r.planned_now_live.map(
+      (i) =>
+        `| \`${i.method}${formatParamSignature(i)}\` | \`${i.catalogStatus}\` | ${esc(i.liveSummary ?? i.catalogSummary)} |`,
+    ),
+  );
+  tbl(
+    "Undocumented Live",
+    "| Method | Params | Summary |",
+    r.undocumented_live.map(
+      (i) =>
+        `| \`${i.method}${formatParamSignature(i)}\` | ${i.requiredParamCount}/${i.paramCount} | ${esc(i.liveSummary ?? "rpc.discover")} |`,
+    ),
+  );
+  tbl(
+    "Missing on Live",
+    "| Method | Status | Notes |",
+    r.missing_on_live.map(
+      (i) => `| \`${i.method}\` | \`${i.catalogStatus}\` | ${esc(i.catalogSummary)} |`,
+    ),
+  );
+  tbl(
+    "Matched Live",
+    "| Method | Status | Partial |",
+    r.matched.map(
+      (i) =>
+        `| \`${i.method}${formatParamSignature(i)}\` | \`${i.catalogStatus}\` | ${i.isPartial ? "Yes" : "No"} |`,
+    ),
+  );
   return lines.join("\n");
 }
 
-export function formatOpenRpcDiffJson(report: OpenRpcDiffReport): string {
-  return JSON.stringify(report, null, 2);
-}
+export const formatOpenRpcDiffJson = (r: OpenRpcDiffReport): string => JSON.stringify(r, null, 2);
 
-const SAMPLE_METHOD_PARAMS: Readonly<
-  Record<string, ReadonlyArray<readonly [name: string, required: boolean, type: string]>>
-> = {
-  getblock: [
-    ["blockhash_or_height", true, "string"],
-    ["verbosity", false, "integer"],
-  ],
-  getblockhash: [["height", true, "integer"]],
-  getrawtransaction: [
-    ["txid", true, "string"],
-    ["verbose", false, "integer"],
-    ["blockhash", false, "string"],
-  ],
-  z_getbalanceforaccount: [
-    ["account", true, "string"],
-    ["minconf", false, "integer"],
-  ],
-  z_sendfromaccount: [
-    ["account_uuid", true, "string"],
-    ["amounts", true, "array"],
-    ["minconf", false, "integer"],
-    ["fee", false, "null"],
-    ["privacy_policy", false, "string"],
-  ],
-  pczt_create: [
-    ["recipients", true, "array"],
-    ["minconf", false, "integer"],
-    ["privacy_policy", false, "string"],
-  ],
-};
-
-const REGTEST_GATED_SAMPLE_OMISSIONS = new Set([
-  "stop",
-  "generate",
-  "generatetoaddress",
-  "addnode",
-  "invalidateblock",
-]);
+const OMIT_ZEBRA = new Set(["stop", "generate", "generatetoaddress", "addnode", "invalidateblock"]);
 
 export function buildSampleOpenRpcDocument(service: OpenRpcTargetService): Record<string, unknown> {
   const methods: Array<Record<string, unknown>> = [];
-
-  for (const entry of Z3_FULL_CATALOG) {
-    if (entry.origin === "integration" || entry.upstreamOwner !== service) continue;
-    if (!EXPECTED_LIVE_STATUSES.has(entry.upstreamStatus)) continue;
-    if (service === "zebra" && REGTEST_GATED_SAMPLE_OMISSIONS.has(entry.method)) continue;
-
-    const paramSpec = SAMPLE_METHOD_PARAMS[entry.method] ?? [];
+  for (const e of Z3_FULL_CATALOG) {
+    if (e.origin === "integration" || e.upstreamOwner !== service) continue;
+    if (!LIVE_SET.has(e.upstreamStatus) || (service === "zebra" && OMIT_ZEBRA.has(e.method))) {
+      continue;
+    }
     methods.push({
-      name: entry.method,
-      summary: entry.summary,
-      params: paramSpec.map(([name, required, type]) => ({
-        name,
-        required,
-        schema: { type },
-      })),
+      name: e.method,
+      summary: e.summary,
+      params:
+        e.method === "getblock"
+          ? [
+              { name: "blockhash", required: true, schema: { type: "string" } },
+              { name: "verbosity", required: false, schema: { type: "integer" } },
+            ]
+          : [],
     });
   }
-
-  if (service === "zebra") {
-    methods.push(
-      {
-        name: "getchaintips",
-        summary: "Returns known chain branch tips and active fork status.",
-        params: [],
-      },
-      {
-        name: "getnu8deploymentinfo",
-        summary: "Experimental post-NU8 Testnet activation window summary.",
-        params: [],
-      },
-    );
-  } else {
-    methods.push(
-      {
-        name: "listtransactions",
-        summary: "Lists recent wallet transactions across accounts.",
-        params: [
-          { name: "account", required: false, schema: { type: "string" } },
-          { name: "count", required: false, schema: { type: "integer" } },
-        ],
-      },
-      {
-        name: "pczt_RedactForSigner",
-        summary: "Experimental PCZT role-redaction helper.",
-        params: [{ name: "pczt_hex", required: true, schema: { type: "string" } }],
-      },
-    );
-  }
-
+  methods.push(
+    ...(service === "zebra"
+      ? [
+          { name: "getchaintips", summary: "Chain tips.", params: [] },
+          { name: "getnu8deploymentinfo", summary: "Post-NU8 status.", params: [] },
+        ]
+      : [
+          { name: "listtransactions", summary: "Account transactions.", params: [] },
+          { name: "pczt_RedactForSigner", summary: "PCZT redaction.", params: [] },
+        ]),
+  );
   return {
     jsonrpc: "2.0",
     id: "z3-probe",

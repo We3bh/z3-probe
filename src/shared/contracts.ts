@@ -16,7 +16,13 @@ export const READ_ONLY_ZEBRA_METHODS = [
 
 export type AllowedZebraMethod = (typeof READ_ONLY_ZEBRA_METHODS)[number];
 
-export const READ_ONLY_ZAINO_METHODS = ["GetLightdInfo", "GetLatestBlock"] as const;
+export const READ_ONLY_ZAINO_METHODS = [
+  "GetLightdInfo",
+  "GetLatestBlock",
+  "GetBlock",
+  "GetTreeState",
+  "GetTransaction",
+] as const;
 
 export type AllowedZainoMethod = (typeof READ_ONLY_ZAINO_METHODS)[number];
 
@@ -287,6 +293,24 @@ export type SchemaDiffTarget = "zebra" | "zallet" | "all";
 
 export type SchemaDiffNodeStatus =
   "ok" | "degraded" | "unsupported_method" | "offline" | "not_configured";
+
+export type {
+  AllowedZainoParityMethod,
+  CompareIndexerOptions,
+  IndexerCompactBlockSnapshot,
+  IndexerLightdInfoSnapshot,
+  IndexerParityCheck,
+  IndexerParityCheckCategory,
+  IndexerParityCheckStatus,
+  IndexerParityReport,
+  IndexerParityVerdict,
+  IndexerProbeSnapshot,
+  IndexerTreeStateSnapshot,
+  MappedLightwalletdFlag,
+  SampleIndexerPresetId,
+  ZainoConfigMigrationResult,
+} from "./migration/indexerParity.ts";
+export { READ_ONLY_ZAINO_PARITY_METHODS } from "./migration/indexerParity.ts";
 
 export const STRICT_CSP_HEADER =
   "default-src 'self'; connect-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; font-src 'self'; object-src 'none'; frame-ancestors 'none'";

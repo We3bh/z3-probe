@@ -1,13 +1,4 @@
-import {
-  Activity,
-  BookOpen,
-  Download,
-  FileCode2,
-  FileJson,
-  Filter,
-  Search,
-  ShieldCheck,
-} from "lucide-react";
+import { Activity, FileCode2, Lock, Search } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import type { MigrationRuleStatus } from "../../shared/contracts.ts";
 import {
@@ -18,6 +9,7 @@ import {
   type Z3CatalogEntry,
   ZCASHD_135_LEGACY_RPCS,
 } from "../data/z3RpcCatalog.ts";
+import { IndexerCutoverPanel } from "../features/migration/IndexerCutoverPanel.tsx";
 import { LiveSchemaDiffPanel } from "../features/migration/LiveSchemaDiffPanel.tsx";
 import { MigrationCatalogMatrix } from "../features/migration/MigrationCatalogMatrix.tsx";
 import {
@@ -42,7 +34,7 @@ import {
   readDroppedTextFile,
   triggerBrowserDownload,
 } from "../lib/fileDrop.ts";
-import { CopyBtn } from "../ui/Badge.tsx";
+import { CopyBtn, PRI_BTN, SEC_BTN } from "../ui/Badge.tsx";
 
 export interface LiveSmokeCheckItem {
   readonly service: "zebra" | "zaino" | "zallet";
@@ -51,7 +43,7 @@ export interface LiveSmokeCheckItem {
   readonly latencyMs?: number;
 }
 
-export type MigrationViewMode = "audit" | "catalog" | "schema-diff";
+export type MigrationViewMode = "audit" | "catalog" | "schema-diff" | "cutover";
 
 export interface MigrationVerifierScreenProps {
   readonly focusedCatalogEntry: Z3CatalogEntry | null;
@@ -387,10 +379,11 @@ export function MigrationVerifierScreen({
               ["audit", FileCode2, `Code & Config Audit (${report.totalFindings} findings)`],
               [
                 "catalog",
-                BookOpen,
+                Activity,
                 `Full 154-RPC + 9-Hook Matrix (${ZCASHD_135_LEGACY_RPCS.length} Legacy + ${Z3_19_NEW_RPCS.length} New Z3)`,
               ],
               ["schema-diff", Activity, "Live OpenRPC Diff (rpc.discover)"],
+              ["cutover", FileCode2, "ZIP-307 Cutover & zaino.toml"],
             ] as const
           ).map(([m, Icon, lbl]) => (
             <button
@@ -421,7 +414,7 @@ export function MigrationVerifierScreen({
             text={report.markdownSummary}
             label="Copy Markdown"
             copiedLabel="Markdown Copied"
-            className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-1.5 font-mono text-xs text-zinc-200 transition-colors hover:border-[#F4B728]/50 hover:text-[#F4B728]"
+            className={SEC_BTN}
           />
           <button
             type="button"
@@ -442,9 +435,9 @@ export function MigrationVerifierScreen({
                 "application/json",
               )
             }
-            className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-1.5 font-mono text-xs text-zinc-200 transition-colors hover:border-[#F4B728]/50 hover:text-[#F4B728]"
+            className={SEC_BTN}
           >
-            <FileJson className="h-3.5 w-3.5 text-sky-400" />
+            <FileCode2 className="h-3.5 w-3.5 text-sky-400" />
             <span>Export .json</span>
           </button>
           <button
@@ -456,17 +449,17 @@ export function MigrationVerifierScreen({
                 "application/sarif+json",
               )
             }
-            className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-1.5 font-mono text-xs text-zinc-200 transition-colors hover:border-[#F4B728]/50 hover:text-[#F4B728]"
+            className={SEC_BTN}
           >
-            <ShieldCheck className="h-3.5 w-3.5 text-emerald-400" />
+            <Lock className="h-3.5 w-3.5 text-emerald-400" />
             <span>Export .sarif</span>
           </button>
           <button
             type="button"
             onClick={() => dl(report.markdownSummary, "md", "text/markdown")}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-[#F4B728] px-3.5 py-1.5 font-mono text-xs font-semibold text-zinc-950 transition-colors hover:bg-[#f7c548]"
+            className={PRI_BTN}
           >
-            <Download className="h-3.5 w-3.5" />
+            <FileCode2 className="h-3.5 w-3.5" />
             <span>Export .md Report</span>
           </button>
         </div>
@@ -543,7 +536,7 @@ export function MigrationVerifierScreen({
       )}
 
       {/* Shared Filter Bar */}
-      {viewMode !== "schema-diff" && (
+      {(viewMode === "audit" || viewMode === "catalog") && (
         <section className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#23232B] bg-[#111115] p-4">
           <div className="flex flex-1 flex-wrap items-center gap-2.5">
             <div className="relative min-w-[220px] flex-1">
@@ -604,7 +597,7 @@ export function MigrationVerifierScreen({
           </div>
 
           <span className="inline-flex items-center gap-1.5 font-mono text-xs text-zinc-400 tabular-nums">
-            <Filter className="h-3.5 w-3.5 text-[#F4B728]" />
+            <Search className="h-3.5 w-3.5 text-[#F4B728]" />
             {viewMode === "audit"
               ? `${filteredFindings.length} / ${report.totalFindings} findings`
               : `${filteredCatalog.length} / ${Z3_FULL_CATALOG.length} entries`}
@@ -620,8 +613,10 @@ export function MigrationVerifierScreen({
         />
       ) : viewMode === "catalog" ? (
         <MigrationCatalogMatrix entries={filteredCatalog} />
-      ) : (
+      ) : viewMode === "schema-diff" ? (
         <LiveSchemaDiffPanel isStaticDemo={isStaticDemo} />
+      ) : (
+        <IndexerCutoverPanel isStaticDemo={isStaticDemo} />
       )}
     </div>
   );

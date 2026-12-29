@@ -1,4 +1,4 @@
-import { AlertTriangle, CheckCircle2 } from "lucide-react";
+import { AlertTriangle, Check } from "lucide-react";
 import type { Z3HealthSnapshot } from "../../../shared/contracts.ts";
 import { fmtNum } from "../../lib/fileDrop.ts";
 import type { ColumnarHistoryView } from "../../lib/telemetryAdapter.ts";
@@ -55,7 +55,7 @@ export function UptimeStripSection({
 
           {lagTone === "healthy" ? (
             <span className="inline-flex items-center gap-1 rounded border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1 font-mono text-xs text-emerald-300">
-              <CheckCircle2 className="h-3.5 w-3.5" /> IN SYNC
+              <Check className="h-3.5 w-3.5" /> IN SYNC
             </span>
           ) : lagTone === "warning" ? (
             <span className="inline-flex items-center gap-1 rounded border border-amber-500/40 bg-amber-500/15 px-2.5 py-1 font-mono text-xs text-amber-300">

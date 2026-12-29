@@ -1,4 +1,4 @@
-import { FilePlus2, FolderOpen, Sparkles, Upload, X } from "lucide-react";
+import { Activity, FileCode2, X } from "lucide-react";
 import { useRef } from "react";
 import type {
   MigrationOperatorPreset,
@@ -75,7 +75,7 @@ export function MultiFileWorkspace({
       <div className="space-y-2.5 rounded-xl border border-[#23232B] bg-[#111115] p-4 lg:col-span-4">
         <div className="flex items-center justify-between">
           <h3 className="flex items-center gap-1.5 text-xs font-semibold tracking-wider text-zinc-300 uppercase">
-            <Sparkles className="h-3.5 w-3.5 text-[#F4B728]" />
+            <Activity className="h-3.5 w-3.5 text-[#F4B728]" />
             Operator Migration Presets
           </h3>
           <span className="font-mono text-[11px] text-zinc-500">4 scenarios</span>
@@ -114,7 +114,7 @@ export function MultiFileWorkspace({
           onDrop={handleDrop}
           className={`mt-2 flex flex-col items-center justify-center rounded-lg border-2 border-dashed p-4 text-center transition-colors ${isDragOver ? "border-[#F4B728] bg-[#F4B728]/10 text-[#F4B728]" : "border-zinc-700 bg-[#0C0C0F] text-zinc-400 hover:border-zinc-500"}`}
         >
-          <Upload className="h-4 w-4 text-[#F4B728]" />
+          <FileCode2 className="h-4 w-4 text-[#F4B728]" />
           <p className="mt-1.5 text-xs font-medium text-zinc-200">
             Drop scripts, project folders, or zcash.conf locally
           </p>
@@ -151,7 +151,7 @@ export function MultiFileWorkspace({
               onClick={() => folderInputRef.current?.click()}
               className="inline-flex items-center gap-1 rounded border border-zinc-700 bg-zinc-900 px-2.5 py-1 font-mono text-[11px] text-zinc-300 hover:border-[#F4B728]/50"
             >
-              <FolderOpen className="h-3 w-3 text-[#F4B728]" />
+              <FileCode2 className="h-3 w-3 text-[#F4B728]" />
               <span>Audit Folder</span>
             </button>
           </div>
@@ -206,7 +206,7 @@ export function MultiFileWorkspace({
               onClick={onAddBlankFile}
               className="inline-flex items-center gap-1 rounded-md border border-dashed border-zinc-700 bg-[#0C0C0F] px-2 py-1 font-mono text-[11px] text-zinc-400 hover:border-[#F4B728]/50 hover:text-zinc-200"
             >
-              <FilePlus2 className="h-3 w-3 text-[#F4B728]" />
+              <FileCode2 className="h-3 w-3 text-[#F4B728]" />
               <span>+ File</span>
             </button>
           </div>

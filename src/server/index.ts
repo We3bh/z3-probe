@@ -1,12 +1,14 @@
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { type ServerType, serve } from "@hono/node-server";
+import { IndexerParityRunner } from "./api/indexerParityRunner.ts";
 import { createCockpitAppWithHandle } from "./api/routes.ts";
 import { BundleSanitizer } from "./bundle/bundleSanitizer.ts";
 import { ZainoGrpcClient } from "./clients/zainoClient.ts";
 import { ZalletRpcClient } from "./clients/zalletClient.ts";
 import { ZebraRpcClient } from "./clients/zebraClient.ts";
 import { MigrationAnalyzer } from "./migration/migrationAnalyzer.ts";
+import { AlertDispatcher } from "./poller/alertDispatcher.ts";
 import { Z3Poller } from "./poller/z3Poller.ts";
 import { RingBufferStore } from "./store/ringBufferStore.ts";
 
@@ -83,6 +85,12 @@ export function startCockpitServer(options?: {
   });
   const analyzer = new MigrationAnalyzer();
   const sanitizer = new BundleSanitizer({ redactNetworkAddresses: true });
+  const alertDispatcher = new AlertDispatcher({
+    alertmanagerUrl: process.env.ALERTMANAGER_URL,
+    skipDemoMode: publicReadonlyDemo,
+  });
+  const detachAlerts = alertDispatcher.attach(poller);
+  const parityRunner = new IndexerParityRunner({ publicReadonlyDemo });
 
   const { app, closeAllStreams } = createCockpitAppWithHandle({
     store,
@@ -90,6 +98,7 @@ export function startCockpitServer(options?: {
     analyzer,
     sanitizer,
     smokeTestClients: { zebra, zaino, zallet },
+    parityRunner,
     config: {
       publicReadonlyDemo,
       maxSseClients,
@@ -127,6 +136,7 @@ export function startCockpitServer(options?: {
 
       if (onSigInt) process.off("SIGINT", onSigInt);
       if (onSigTerm) process.off("SIGTERM", onSigTerm);
+      detachAlerts();
 
       await new Promise<void>((resolve) => {
         let settled = false;

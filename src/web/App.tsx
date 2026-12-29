@@ -1,17 +1,6 @@
 /// <reference types="vite/client" />
 
-import {
-  Activity,
-  Command,
-  FileCode2,
-  HelpCircle,
-  Lock,
-  Radio,
-  RefreshCw,
-  Search,
-  ShieldCheck,
-  WifiOff,
-} from "lucide-react";
+import { Activity, FileCode2, Lock, RefreshCw, Search } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type {
   ColumnarHistoryResponse,
@@ -434,7 +423,7 @@ export function App() {
               <span className="hidden sm:inline">Search 154 Z3 &amp; zcashd RPCs...</span>
               <span className="sm:hidden">154 RPCs</span>
               <kbd className="inline-flex items-center gap-0.5 rounded border border-zinc-700 bg-zinc-900 px-1.5 py-0.5 text-[10px] text-[#F4B728]">
-                <Command className="h-2.5 w-2.5" />K
+                ⌘K
               </kbd>
             </button>
 
@@ -445,7 +434,7 @@ export function App() {
               title="Keyboard shortcuts (?)"
               className="inline-flex items-center gap-1 rounded-lg border border-[#2A2A35] bg-[#0C0C0F] px-2.5 py-1.5 font-mono text-xs text-zinc-300 transition-colors hover:border-[#F4B728]/50 hover:text-[#F4B728]"
             >
-              <HelpCircle className="h-3.5 w-3.5 text-[#F4B728]" />
+              <FileCode2 className="h-3.5 w-3.5 text-[#F4B728]" />
               <kbd className="text-[10px] text-zinc-400">?</kbd>
             </button>
 
@@ -467,8 +456,7 @@ export function App() {
           <nav className="flex flex-wrap gap-1" aria-label="Cockpit screens">
             {TABS.map(([id, label, hotkey, badge]) => {
               const selected = activeTab === id;
-              const Icon =
-                id === "overview" ? Activity : id === "migration" ? FileCode2 : ShieldCheck;
+              const Icon = id === "overview" ? Activity : id === "migration" ? FileCode2 : Lock;
               return (
                 <button
                   key={id}
@@ -500,12 +488,12 @@ export function App() {
             <span className="inline-flex items-center gap-1.5 font-mono text-[11px] text-zinc-400">
               {IS_STATIC_DEMO ? (
                 <>
-                  <WifiOff className="h-3 w-3 text-[#F4B728]" />
+                  <Activity className="h-3 w-3 text-[#F4B728]" />
                   <span>LOCAL SIM (5s)</span>
                 </>
               ) : (
                 <>
-                  <Radio
+                  <Activity
                     className={`h-3 w-3 ${streamConnected ? "text-emerald-400" : "text-amber-400"}`}
                   />
                   <span>{streamConnected ? "SSE LIVE" : "POLLING"}</span>

@@ -10,6 +10,17 @@ message BlockID {
     bytes hash = 2;
 }
 
+message TxFilter {
+    BlockID block = 1;
+    uint64 index = 2;
+    bytes hash = 3;
+}
+
+message RawTransaction {
+    bytes data = 1;
+    uint64 height = 2;
+}
+
 message LightdInfo {
     string version = 1;
     string vendor = 2;
@@ -27,8 +38,63 @@ message LightdInfo {
     string zcashdSubversion = 14;
 }
 
-// Read-only subset of ZIP-307 CompactTxStreamer used by z3-probe for Zaino health & lag telemetry.
+message CompactSaplingSpend {
+    bytes nf = 1;
+}
+
+message CompactSaplingOutput {
+    bytes cmu = 1;
+    bytes epk = 2;
+    bytes ciphertext = 3;
+}
+
+message CompactOrchardAction {
+    bytes nullifier = 1;
+    bytes cmx = 2;
+    bytes ephemeralKey = 3;
+    bytes ciphertext = 4;
+}
+
+message CompactTx {
+    uint64 index = 1;
+    bytes hash = 2;
+    uint32 fee = 3;
+    repeated CompactSaplingSpend spends = 4;
+    repeated CompactSaplingOutput outputs = 5;
+    repeated CompactOrchardAction actions = 6;
+}
+
+message ChainMetadata {
+    uint32 saplingCommitmentTreeSize = 1;
+    uint32 orchardCommitmentTreeSize = 2;
+}
+
+message CompactBlock {
+    uint32 protoVersion = 1;
+    uint64 height = 2;
+    bytes hash = 3;
+    bytes prevHash = 4;
+    uint32 time = 5;
+    bytes header = 6;
+    repeated CompactTx vtx = 7;
+    ChainMetadata chainMetadata = 8;
+}
+
+message TreeState {
+    string network = 1;
+    uint64 height = 2;
+    string hash = 3;
+    uint32 time = 4;
+    string saplingTree = 5;
+    string orchardTree = 6;
+}
+
+// Read-only subset of ZIP-307 CompactTxStreamer used by z3-probe for Zaino health, lag telemetry,
+// and lightwalletd -> Zaino cutover parity audits (SendTransaction is strictly excluded).
 service CompactTxStreamer {
     rpc GetLatestBlock(ChainSpec) returns (BlockID) {}
     rpc GetLightdInfo(Empty) returns (LightdInfo) {}
+    rpc GetBlock(BlockID) returns (CompactBlock) {}
+    rpc GetTreeState(BlockID) returns (TreeState) {}
+    rpc GetTransaction(TxFilter) returns (RawTransaction) {}
 }
