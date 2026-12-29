@@ -310,7 +310,11 @@ export type {
   SampleIndexerPresetId,
   ZainoConfigMigrationResult,
 } from "./migration/indexerParity.ts";
-export { READ_ONLY_ZAINO_PARITY_METHODS } from "./migration/indexerParity.ts";
+export {
+  isTorSwiftNotFoundMessage,
+  READ_ONLY_ZAINO_PARITY_METHODS,
+  TOR_SWIFT_NOT_FOUND_SUBSTRINGS,
+} from "./migration/indexerParity.ts";
 
 export const STRICT_CSP_HEADER =
   "default-src 'self'; connect-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; font-src 'self'; object-src 'none'; frame-ancestors 'none'";

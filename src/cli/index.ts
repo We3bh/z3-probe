@@ -34,7 +34,7 @@ import {
 } from "../shared/migration/indexerParity.ts";
 import { formatOpenRpcDiffMarkdown } from "../shared/migration/openRpcDiff.ts";
 
-export const CLI_VERSION = "0.4.0";
+export const CLI_VERSION = "0.4.1";
 
 export type OutputFormat = "md" | "json" | "sarif";
 export type FailOnPolicy = "removed" | "changed" | "deprecated" | "all" | "none";

@@ -43,8 +43,10 @@ import {
   formatIndexerParityJson,
   formatIndexerParityMarkdown,
   type IndexerProbeSnapshot,
+  isTorSwiftNotFoundMessage,
   migrateLightwalletdToZainoToml,
   SAMPLE_LIGHTWALLETD_CONFIG,
+  TOR_SWIFT_NOT_FOUND_SUBSTRINGS,
 } from "../src/shared/migration/indexerParity.ts";
 import { IndexerCutoverPanel } from "../src/web/features/migration/IndexerCutoverPanel.tsx";
 import { formatCockpitHash, parseCockpitHash } from "../src/web/lib/urlHashState.ts";
@@ -123,7 +125,7 @@ function generateValidOnlineSnapshot(rng: DeterministicPrng, index: number): Ind
       orchardTreeRoot: withPrefix(orchardRoot),
     },
     unindexedTxGrpcCode: 5,
-    unindexedTxGrpcDetail: "transaction not found",
+    unindexedTxGrpcDetail: rng.pick(TOR_SWIFT_NOT_FOUND_SUBSTRINGS),
   };
 }
 
@@ -145,6 +147,9 @@ interface MockZip307ServerOptions {
   readonly taddrSupport?: boolean;
   readonly vendor?: string;
   readonly version?: string;
+  readonly upgradeName?: string;
+  readonly upgradeHeight?: number;
+  readonly lightwalletProtocolVersion?: string;
   readonly blockHashHex?: string;
   readonly saplingOutputs?: number;
   readonly orchardActions?: number;
@@ -184,7 +189,7 @@ async function startMockZip307Server(
   const saplingOutCount = opts.saplingOutputs ?? 3;
   const orchardActCount = opts.orchardActions ?? 5;
   const txProbeStatus = opts.txProbeGrpcStatus ?? grpc.status.NOT_FOUND;
-  const txProbeMessage = opts.txProbeMessage ?? "transaction not found";
+  const txProbeMessage = opts.txProbeMessage ?? "No such mempool or main chain transaction";
 
   server.addService(ServiceCtor.service, {
     GetLightdInfo: (
@@ -201,6 +206,9 @@ async function startMockZip307Server(
         consensusBranchId,
         blockHeight,
         estimatedHeight: blockHeight,
+        upgradeName: opts.upgradeName ?? "",
+        upgradeHeight: opts.upgradeHeight ?? 0,
+        lightwalletProtocolVersion: opts.lightwalletProtocolVersion ?? "",
       });
     },
     GetLatestBlock: (
@@ -802,6 +810,69 @@ services:
       expect(txCheck?.targetValue).toContain("13 (INTERNAL)");
     });
 
+    it("enforces case-sensitive TorClient.swift GetTransaction text parity and GetLightdInfo upgrade schedule checks", async () => {
+      expect(isTorSwiftNotFoundMessage("No such mempool or main chain transaction")).toBe(true);
+      expect(isTorSwiftNotFoundMessage("Transaction not found: 0000")).toBe(true);
+      expect(isTorSwiftNotFoundMessage("transaction not found: 0000")).toBe(false);
+
+      const legacySrv = await startMockZip307Server({
+        vendor: "ECC LightWalletD",
+        txProbeGrpcStatus: grpc.status.NOT_FOUND,
+        txProbeMessage: "No such mempool or main chain transaction",
+        upgradeName: "NU9",
+        upgradeHeight: 4_100_000,
+        lightwalletProtocolVersion: "v0.4.0",
+      });
+      activeCleanups.push(legacySrv.close);
+
+      // Lowercase "transaction not found: ..." passes gRPC code 5 but fails TorClient.swift
+      const lowercaseTorFailSrv = await startMockZip307Server({
+        vendor: "Zaino",
+        txProbeGrpcStatus: grpc.status.NOT_FOUND,
+        txProbeMessage:
+          "transaction not found: 0000000000000000000000000000000000000000000000000000000000000000",
+        upgradeName: "Nu9",
+        upgradeHeight: 4_100_000,
+      });
+      activeCleanups.push(lowercaseTorFailSrv.close);
+
+      const torFailReport = await runCliIndexerComparison({
+        legacyTarget: legacySrv.target,
+        zainoTarget: lowercaseTorFailSrv.target,
+      });
+      expect(torFailReport.verdict).toBe("diverged");
+      expect(
+        torFailReport.checks.find((c) => c.id === "tx_probe.unindexed_grpc_code")?.status,
+      ).toBe("pass");
+      expect(torFailReport.checks.find((c) => c.id === "tx_probe.tor_swift_message")?.status).toBe(
+        "fail",
+      );
+      expect(torFailReport.checks.find((c) => c.id === "lightd.upgrade_schedule")?.status).toBe(
+        "pass",
+      );
+      expect(torFailReport.legacy.lightdInfo?.lightwalletProtocolVersion).toBe("v0.4.0");
+
+      // Missing scheduled upgradeHeight on target flags divergence
+      const missingUpgradeSrv = await startMockZip307Server({
+        vendor: "Zaino",
+        txProbeGrpcStatus: grpc.status.NOT_FOUND,
+        txProbeMessage: "Transaction not found: 0000",
+      });
+      activeCleanups.push(missingUpgradeSrv.close);
+
+      const missingUpgradeReport = await runCliIndexerComparison({
+        legacyTarget: legacySrv.target,
+        zainoTarget: missingUpgradeSrv.target,
+      });
+      expect(missingUpgradeReport.verdict).toBe("diverged");
+      expect(
+        missingUpgradeReport.checks.find((c) => c.id === "tx_probe.tor_swift_message")?.status,
+      ).toBe("pass");
+      expect(
+        missingUpgradeReport.checks.find((c) => c.id === "lightd.upgrade_schedule")?.status,
+      ).toBe("fail");
+    });
+
     it("applies 15s TTL caching in publicReadonlyDemo mode and returns graceful not_configured when legacy target is unset", async () => {
       const zainoSrv = await startMockZip307Server({ vendor: "Zaino" });
       activeCleanups.push(zainoSrv.close);
@@ -1181,7 +1252,7 @@ services:
 
   describe("z3-probe compare-indexer CLI Subcommand", () => {
     it("supports --legacy, --zaino/--target, --height, --max-lag, --format md|json, -o, --strict, and exit codes 0/1/2", async () => {
-      expect(CLI_VERSION).toBe("0.4.0");
+      expect(CLI_VERSION).toBe("0.4.1");
 
       const legacySrv = await startMockZip307Server({
         vendor: "ECC LightWalletD",

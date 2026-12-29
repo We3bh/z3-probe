@@ -91,7 +91,7 @@ z3-probe compare-indexer --legacy <host:port> --zaino <host:port> [options]
 - `z3-probe check [file|dir|-]`: Scans TypeScript/JavaScript, Python, Rust, Go, shell/`curl` scripts, JSON-RPC payloads, and `zcash.conf` files for legacy `zcashd 6.20.0` RPCs, `/rest/*` paths, ZMQ topics, `-*notify` hooks, and Z3 parameter hazards. Also supports `--smoke-test` and `--schema-diff` (`rpc.discover` OpenRPC diffing against live `Zebra` and `Zallet` endpoints).
   - Passing a directory walks it recursively while skipping hidden directories (`.git`, etc.), `node_modules`, `dist`, `build`, `target`, `coverage`, `__pycache__`, `venv`, symlinks, binary files, and files larger than `2 MB`.
   - Passing `-` reads source text from `stdin`.
-- `z3-probe compare-indexer`: Runs five read-only unary ZIP-307 `CompactTxStreamer` probes (`GetLightdInfo`, `GetLatestBlock`, `GetBlock`, `GetTreeState`, and `GetTransaction` on an unindexed all-zero sentinel `txid`) against a legacy `lightwalletd` endpoint and a target `Zaino` endpoint at a shared reference height.
+- `z3-probe compare-indexer`: Runs five read-only unary ZIP-307 `CompactTxStreamer` probes (`GetLightdInfo` including `upgradeName` and `upgradeHeight`, `GetLatestBlock`, `GetBlock`, `GetTreeState`, and `GetTransaction` on an unindexed all-zero sentinel `txid` checking both gRPC status `5 NOT_FOUND` and case-sensitive `TorClient.swift` error-text compatibility) against a legacy `lightwalletd` endpoint and a target `Zaino` endpoint at a shared reference height.
 
 ### Flags for `z3-probe check`
 
@@ -110,7 +110,7 @@ z3-probe compare-indexer --legacy <host:port> --zaino <host:port> [options]
 | `--zebra-cookie <path>` | `$ZEBRA_COOKIE_PATH` | Zebra `.cookie` file path for `--smoke-test` / `--schema-diff`. |
 | `--zallet-cookie <path>` | `$ZALLET_COOKIE_PATH` | Zallet `.cookie` file path for `--smoke-test` / `--schema-diff`. |
 | `-h, --help` | — | Show CLI or subcommand usage information and exit `0`. |
-| `-v, --version` | — | Print the CLI version (`0.4.0`) and exit `0`. |
+| `-v, --version` | — | Print the CLI version (`0.4.1`) and exit `0`. |
 
 > Authentication Note: CLI `check --smoke-test` and `--schema-diff` authenticate to `Zebra` and `Zallet` via `.cookie` files (`--zebra-cookie` / `ZEBRA_COOKIE_PATH` and `--zallet-cookie` / `ZALLET_COOKIE_PATH`). HTTP Basic Auth environment variables (`ZEBRA_RPC_USER`, `ZEBRA_RPC_PASSWORD`, `ZALLET_RPC_USER`, `ZALLET_RPC_PASSWORD`) apply to `z3-probe serve`.
 

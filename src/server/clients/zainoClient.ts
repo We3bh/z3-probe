@@ -47,6 +47,10 @@ export const COMPACT_TX_STREAMER_DESCRIPTOR: Parameters<typeof protoLoader.fromJ
                             estimatedHeight: { type: "uint64", id: 12 },
                             zcashdBuild: { type: "string", id: 13 },
                             zcashdSubversion: { type: "string", id: 14 },
+                            donationAddress: { type: "string", id: 15 },
+                            upgradeName: { type: "string", id: 16 },
+                            upgradeHeight: { type: "uint64", id: 17 },
+                            lightwalletProtocolVersion: { type: "string", id: 18 },
                           },
                         },
                         CompactTxStreamer: {

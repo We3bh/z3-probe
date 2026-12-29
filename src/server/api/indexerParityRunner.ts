@@ -80,6 +80,10 @@ export const PARITY_COMPACT_TX_STREAMER_DESCRIPTOR: Parameters<typeof protoLoade
                             estimatedHeight: { type: "uint64", id: 12 },
                             zcashdBuild: { type: "string", id: 13 },
                             zcashdSubversion: { type: "string", id: 14 },
+                            donationAddress: { type: "string", id: 15 },
+                            upgradeName: { type: "string", id: 16 },
+                            upgradeHeight: { type: "uint64", id: 17 },
+                            lightwalletProtocolVersion: { type: "string", id: 18 },
                           },
                         },
                         CompactSaplingSpend: {
@@ -357,6 +361,9 @@ async function probeInitialTip(
     const latencyMs = Math.round(performance.now() - startedAt);
     const blockHeight = toFiniteNonNegativeInt(rawLatest.height ?? rawInfo.blockHeight, 0);
     const estimatedHeight = toFiniteNonNegativeInt(rawInfo.estimatedHeight, 0);
+    const upgradeName = String(rawInfo.upgradeName ?? "").trim();
+    const upgradeHeight = toFiniteNonNegativeInt(rawInfo.upgradeHeight, 0);
+    const lightwalletProtocolVersion = String(rawInfo.lightwalletProtocolVersion ?? "").trim();
     const connectivity = blockHeight === 0 && estimatedHeight > 0 ? "syncing" : "online";
 
     const lightdInfo: IndexerLightdInfoSnapshot = {
@@ -368,6 +375,9 @@ async function probeInitialTip(
       vendor: String(rawInfo.vendor ?? label),
       version: String(rawInfo.version ?? ""),
       ...(estimatedHeight > 0 ? { estimatedHeight } : {}),
+      ...(upgradeName ? { upgradeName } : {}),
+      ...(upgradeHeight > 0 ? { upgradeHeight } : {}),
+      ...(lightwalletProtocolVersion ? { lightwalletProtocolVersion } : {}),
     };
 
     return {

@@ -29,6 +29,9 @@ export interface IndexerLightdInfoSnapshot {
   readonly vendor: string;
   readonly version: string;
   readonly estimatedHeight?: number;
+  readonly upgradeName?: string;
+  readonly upgradeHeight?: number;
+  readonly lightwalletProtocolVersion?: string;
 }
 
 export interface IndexerCompactBlockSnapshot {
@@ -104,6 +107,19 @@ export interface ZainoConfigMigrationResult {
 }
 
 export type SampleIndexerPresetId = "synced_ready" | "tree_diverged" | "target_lagging";
+
+/**
+ * Exact case-sensitive substrings accepted by `TorClient.swift` (`fetchTransaction`)
+ * in the Zcash Swift Wallet SDK when classifying an unknown txid over Tor.
+ */
+export const TOR_SWIFT_NOT_FOUND_SUBSTRINGS = [
+  "No such mempool or main chain transaction",
+  "Transaction not found",
+  "No such mempool or blockchain transaction. Use gettransaction for wallet transactions.",
+] as const;
+
+export const isTorSwiftNotFoundMessage = (detail?: string | null): boolean =>
+  Boolean(detail && TOR_SWIFT_NOT_FOUND_SUBSTRINGS.some((s) => detail.includes(s)));
 
 const GRPC_NAMES: Readonly<Record<number, string>> = {
   0: "OK",
@@ -266,6 +282,32 @@ export function compareIndexerSnapshots(
     "Info",
   );
 
+  const fmtUp = (i: IndexerLightdInfoSnapshot) =>
+    i.upgradeName || (i.upgradeHeight ?? 0) > 0
+      ? `${i.upgradeName || "scheduled"}@${i.upgradeHeight ?? 0}`
+      : "none";
+  const lUpH = lI.upgradeHeight ?? 0;
+  const tUpH = tI.upgradeHeight ?? 0;
+  const lUpN = (lI.upgradeName ?? "").trim().toLowerCase();
+  const tUpN = (tI.upgradeName ?? "").trim().toLowerCase();
+  const lPend = lUpH > lI.blockHeight;
+  const tPend = tUpH > tI.blockHeight;
+  const upSt: IndexerParityCheckStatus =
+    lUpH === tUpH && lUpN === tUpN
+      ? "pass"
+      : !lPend && (!tPend || (lUpH === 0 && !lUpN))
+        ? "warn"
+        : "fail";
+  add(
+    "lightd.upgrade_schedule",
+    "lightd_info",
+    "GetLightdInfo.upgrade",
+    upSt,
+    fmtUp(lI),
+    fmtUp(tI),
+    upSt === "pass" ? (tUpH > 0 || tUpN ? "Aligned" : "None scheduled") : "Schedule differs",
+  );
+
   const tipDeltaBlocks = lI.blockHeight - tI.blockHeight;
   const lagOk = Math.abs(tipDeltaBlocks) <= maxAllowedLagBlocks;
   if (!lagOk) lagging = true;
@@ -392,6 +434,24 @@ export function compareIndexerSnapshots(
       fmtGrpc(tTx),
       txSt === "fail" ? "Expected 5 (NOT_FOUND)" : "5 (NOT_FOUND)",
     );
+
+    const lMsg = legacy.unindexedTxGrpcDetail;
+    const tMsg = target.unindexedTxGrpcDetail;
+    if (lMsg !== undefined || tMsg !== undefined) {
+      const lTorOk = lTx === 5 && isTorSwiftNotFoundMessage(lMsg);
+      const tTorOk = tTx === 5 && isTorSwiftNotFoundMessage(tMsg);
+      const torSt: IndexerParityCheckStatus = lTorOk && tTorOk ? "pass" : tTorOk ? "warn" : "fail";
+      const shortMsg = (m?: string) => (!m ? "n/a" : m.length <= 44 ? m : `${m.slice(0, 41)}...`);
+      add(
+        "tx_probe.tor_swift_message",
+        "tx_probe",
+        "GetTransaction (Tor Swift)",
+        torSt,
+        shortMsg(lMsg),
+        shortMsg(tMsg),
+        tTorOk ? "Matches TorClient.swift" : "Fails TorClient.swift text check",
+      );
+    }
   }
 
   return {
@@ -471,6 +531,7 @@ export function buildSampleIndexerSnapshots(preset: SampleIndexerPresetId = "syn
     compactBlock,
     treeState,
     unindexedTxGrpcCode: 5,
+    unindexedTxGrpcDetail: "No such mempool or main chain transaction",
   };
   const zInfo: IndexerLightdInfoSnapshot = {
     ...info,
@@ -486,6 +547,7 @@ export function buildSampleIndexerSnapshots(preset: SampleIndexerPresetId = "syn
     return mk({
       treeState: { ...treeState, orchardTreeRoot: `${orc.slice(0, -4)}0000` },
       unindexedTxGrpcCode: 13,
+      unindexedTxGrpcDetail: "InternalServerError: error receiving data from backing node",
     });
   }
   if (preset === "target_lagging") {
