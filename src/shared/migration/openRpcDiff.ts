@@ -373,40 +373,42 @@ export function formatOpenRpcDiffMarkdown(r: OpenRpcDiffReport): string {
     `- Daemon: **${esc(r.daemonTitle)}** (\`${esc(r.daemonVersion)}\`, OpenRPC \`${esc(r.openrpcVersion)}\`)`,
     `- Methods: **${r.liveMethodCount}**/${r.catalogExpectedLiveCount} (${r.counts.matched} matched, ${r.counts.planned_now_live} planned->live, ${r.counts.undocumented_live} undocumented, ${r.counts.missing_on_live} missing)`,
   ];
-  const tbl = (title: string, hdr: string, rows: string[]) => {
+  const sections: Array<readonly [string, string, string[]]> = [
+    [
+      "Planned Now Live",
+      "| Method | Status | Notes |",
+      r.planned_now_live.map(
+        (i) =>
+          `| \`${i.method}${formatParamSignature(i)}\` | \`${i.catalogStatus}\` | ${esc(i.liveSummary ?? i.catalogSummary)} |`,
+      ),
+    ],
+    [
+      "Undocumented Live",
+      "| Method | Params | Summary |",
+      r.undocumented_live.map(
+        (i) =>
+          `| \`${i.method}${formatParamSignature(i)}\` | ${i.requiredParamCount}/${i.paramCount} | ${esc(i.liveSummary ?? "rpc.discover")} |`,
+      ),
+    ],
+    [
+      "Missing on Live",
+      "| Method | Status | Notes |",
+      r.missing_on_live.map(
+        (i) => `| \`${i.method}\` | \`${i.catalogStatus}\` | ${esc(i.catalogSummary)} |`,
+      ),
+    ],
+    [
+      "Matched Live",
+      "| Method | Status | Partial |",
+      r.matched.map(
+        (i) =>
+          `| \`${i.method}${formatParamSignature(i)}\` | \`${i.catalogStatus}\` | ${i.isPartial ? "Yes" : "No"} |`,
+      ),
+    ],
+  ];
+  for (const [title, hdr, rows] of sections) {
     if (rows.length) lines.push("", `## ${title}`, "", hdr, "| :--- | :--- | :--- |", ...rows);
-  };
-  tbl(
-    "Planned Now Live",
-    "| Method | Status | Notes |",
-    r.planned_now_live.map(
-      (i) =>
-        `| \`${i.method}${formatParamSignature(i)}\` | \`${i.catalogStatus}\` | ${esc(i.liveSummary ?? i.catalogSummary)} |`,
-    ),
-  );
-  tbl(
-    "Undocumented Live",
-    "| Method | Params | Summary |",
-    r.undocumented_live.map(
-      (i) =>
-        `| \`${i.method}${formatParamSignature(i)}\` | ${i.requiredParamCount}/${i.paramCount} | ${esc(i.liveSummary ?? "rpc.discover")} |`,
-    ),
-  );
-  tbl(
-    "Missing on Live",
-    "| Method | Status | Notes |",
-    r.missing_on_live.map(
-      (i) => `| \`${i.method}\` | \`${i.catalogStatus}\` | ${esc(i.catalogSummary)} |`,
-    ),
-  );
-  tbl(
-    "Matched Live",
-    "| Method | Status | Partial |",
-    r.matched.map(
-      (i) =>
-        `| \`${i.method}${formatParamSignature(i)}\` | \`${i.catalogStatus}\` | ${i.isPartial ? "Yes" : "No"} |`,
-    ),
-  );
+  }
   return lines.join("\n");
 }
 

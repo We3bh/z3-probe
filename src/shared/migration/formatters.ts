@@ -3,8 +3,9 @@
  * Dual-licensed under MIT OR Apache-2.0.
  */
 import {
-  RPC_MIGRATION_CATALOG,
+  entryToRpcRule,
   type SidecarCompatMode,
+  Z3_FULL_CATALOG,
   type Z3CatalogEntry,
 } from "../catalog/z3RpcCatalog.ts";
 import type {
@@ -68,7 +69,7 @@ export function buildSarifReport(
     catalog?: readonly RpcMigrationRule[];
   },
 ): Record<string, unknown> {
-  const catalog = options?.catalog ?? RPC_MIGRATION_CATALOG;
+  const catalog = options?.catalog ?? Z3_FULL_CATALOG.map(entryToRpcRule);
   const toolVersion = options?.toolVersion ?? "0.2.0";
   const ruleIndexById = new Map<string, number>();
 

@@ -1,4 +1,5 @@
 import {
+  entryToRpcRule,
   LEGACY_SCAN_RULES,
   RPC_MIGRATION_CATALOG,
   Z3_FULL_CATALOG,
@@ -1425,6 +1426,12 @@ interface CompiledRuleSets {
   scanRuleSet: CompiledRuleSet;
 }
 
+function compileSortedRuleSet(list: readonly RpcMigrationRule[]): CompiledRuleSet {
+  return buildRuleSet(
+    [...list].sort((a, b) => b.legacyMethod.length - a.legacyMethod.length).map(compileRuleMatcher),
+  );
+}
+
 function compileRuleSets(rules: readonly RpcMigrationRule[]): CompiledRuleSets {
   const scanRules =
     rules === RPC_MIGRATION_CATALOG
@@ -1432,15 +1439,9 @@ function compileRuleSets(rules: readonly RpcMigrationRule[]): CompiledRuleSets {
       : rules.filter(
           (r) => !NEW_Z3_ENTRY_KINDS.has(r.entryKind ?? "") && r.upstreamStatus !== "New",
         );
-  const buildSorted = (list: readonly RpcMigrationRule[]) =>
-    buildRuleSet(
-      [...list]
-        .sort((a, b) => b.legacyMethod.length - a.legacyMethod.length)
-        .map(compileRuleMatcher),
-    );
   return {
-    allRuleSet: buildSorted(rules),
-    scanRuleSet: buildSorted(scanRules),
+    allRuleSet: compileSortedRuleSet(rules),
+    scanRuleSet: compileSortedRuleSet(scanRules),
   };
 }
 
@@ -1852,38 +1853,12 @@ const CATALOG_ENTRY_BY_ID = new Map<string, Z3CatalogEntry>(
 let defaultRuleSets: CompiledRuleSets | null = null;
 function getDefaultRuleSets(): CompiledRuleSets {
   if (!defaultRuleSets) {
-    defaultRuleSets = compileRuleSets(RPC_MIGRATION_CATALOG);
+    defaultRuleSets = {
+      allRuleSet: compileSortedRuleSet(Z3_FULL_CATALOG.map(entryToRpcRule)),
+      scanRuleSet: compileSortedRuleSet(Z3_MIGRATION_SCAN_RULES.map(entryToRpcRule)),
+    };
   }
   return defaultRuleSets;
-}
-
-function catalogEntryToRule(e: Z3CatalogEntry): RpcMigrationRule {
-  return (
-    RPC_MIGRATION_CATALOG.find((r) => r.id === e.id) ?? {
-      id: e.id,
-      legacyMethod: e.method,
-      category:
-        e.category === "address_index"
-          ? "addressindex"
-          : e.category === "pczt"
-            ? "wallet"
-            : e.category,
-      status: e.status,
-      targetService: e.upstreamOwner,
-      owner: e.upstreamOwner,
-      upstreamStatus: e.upstreamStatus,
-      zcashdCompat: e.sidecarCompat === "z3_only" ? "not_applicable" : e.sidecarCompat,
-      sinceVersion: e.sinceVersion,
-      entryKind:
-        e.origin === "zebra_new"
-          ? "zebra_new"
-          : e.origin === "zallet_new"
-            ? "zallet_new"
-            : "legacy_rpc",
-      summary: e.summary,
-      replacementExample: e.replacementExample,
-    }
-  );
 }
 
 function enrichAuditReport(
@@ -1953,13 +1928,22 @@ export function analyzeMigrationSource(
   rules: readonly Z3CatalogEntry[] = Z3_MIGRATION_SCAN_RULES,
   options?: { fileName?: string; filePath?: string },
 ): EnrichedMigrationReport {
-  const ruleSets =
-    rules === Z3_MIGRATION_SCAN_RULES
-      ? getDefaultRuleSets()
-      : compileRuleSets(rules.map(catalogEntryToRule));
-  const includeNewZ3Rules =
-    rules !== Z3_MIGRATION_SCAN_RULES &&
-    rules.some((r) => r.origin === "zebra_new" || r.origin === "zallet_new");
+  let ruleSets: CompiledRuleSets;
+  let includeNewZ3Rules = false;
+  if (rules === Z3_MIGRATION_SCAN_RULES) {
+    ruleSets = getDefaultRuleSets();
+  } else {
+    includeNewZ3Rules = rules.some((r) => r.origin === "zebra_new" || r.origin === "zallet_new");
+    const mapped = rules.map(entryToRpcRule);
+    const set = compileSortedRuleSet(
+      includeNewZ3Rules
+        ? mapped
+        : mapped.filter(
+            (r) => !NEW_Z3_ENTRY_KINDS.has(r.entryKind ?? "") && r.upstreamStatus !== "New",
+          ),
+    );
+    ruleSets = { allRuleSet: set, scanRuleSet: set };
+  }
   const auditReport = runAnalyzeLegacyInput(ruleSets, sourceText, {
     fileName: options?.fileName,
     filePath: options?.filePath,

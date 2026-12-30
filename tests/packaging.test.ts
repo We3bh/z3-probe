@@ -312,4 +312,16 @@ describe("Docker Compose Overlays, Bundle Assets & Runtime Image Layout", () => 
       expect(entries).not.toContain(buildRequired);
     }
   });
+
+  it("pins uplot to an exact version matching package-lock.json so pruneUplotPlugin anchors remain deterministic", () => {
+    const pkg = JSON.parse(readFileSync(path.join(REPO_ROOT, "package.json"), "utf8")) as {
+      dependencies: Record<string, string>;
+    };
+    const lock = JSON.parse(readFileSync(path.join(REPO_ROOT, "package-lock.json"), "utf8")) as {
+      packages?: Record<string, { version?: string; dependencies?: Record<string, string> }>;
+    };
+    expect(pkg.dependencies.uplot).toMatch(/^\d+\.\d+\.\d+$/);
+    expect(lock.packages?.[""]?.dependencies?.uplot).toBe(pkg.dependencies.uplot);
+    expect(lock.packages?.["node_modules/uplot"]?.version).toBe(pkg.dependencies.uplot);
+  });
 });

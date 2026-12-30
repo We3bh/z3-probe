@@ -26,7 +26,16 @@ export interface TelemetryHudSample {
   readonly zainoGrpcMs: number | null;
 }
 
+function fmtUtc(sec: number, withSecs: boolean): string {
+  const ms = sec * 1000;
+  if (!Number.isFinite(ms) || Math.abs(ms) > 8.64e15) return "";
+  const iso = new Date(ms).toISOString();
+  const t = iso.indexOf("T") + 1;
+  return iso.slice(t, t + (withSecs ? 8 : 5));
+}
+
 export function formatRelativeOffsetSec(deltaSec: number): string {
+  if (!Number.isFinite(deltaSec)) return "--";
   const abs = Math.max(0, Math.round(deltaSec));
   if (!abs) return "now";
   if (abs < 60) return `-${abs}s`;
@@ -45,13 +54,12 @@ export function formatFloatingHudPoint(
   const ts = history.timestampsSec[idx];
   if (ts === undefined) return null;
   const latestSec = history.timestampsSec[history.timestampsSec.length - 1] ?? ts;
-  const iso = new Date(ts * 1000).toISOString();
-  const utcTimeLabel = `${iso.slice(11, 19)} UTC`;
+  const utc = fmtUtc(ts, true);
   return {
     index: idx,
     timestampSec: ts,
-    utcTimeLabel,
-    relativeLabel: formatRelativeOffsetSec(latestSec - ts),
+    utcTimeLabel: utc ? `${utc} UTC` : "--:--:-- UTC",
+    relativeLabel: utc ? formatRelativeOffsetSec(latestSec - ts) : "--",
     zebraHeight: history.zebraHeights[idx] ?? null,
     zainoHeight: history.zainoHeights[idx] ?? null,
     lagBlocks: history.lagBlocks[idx] ?? null,
@@ -252,6 +260,23 @@ export function UPlotTelemetryCharts({
       ...(dash ? { dash } : {}),
     });
 
+    const UTC_TIME_INCRS = [
+      1, 5, 10, 15, 30, 60, 300, 600, 900, 1800, 3600, 7200, 14400, 28800, 43200, 86400,
+    ];
+    const xAxisUtc: uPlot.Axis = {
+      ...commonAxes,
+      incrs: UTC_TIME_INCRS,
+      values: (_u, vals, _axisIdx, _foundSpace, foundIncr) =>
+        vals.map((v) => (v == null ? "" : fmtUtc(v, foundIncr < 60))),
+    };
+    const xSeriesTime: uPlot.Series = {
+      label: "Time",
+      value: (_u, v) => {
+        const utc = v == null ? "" : fmtUtc(v, true);
+        return utc ? `${utc} UTC` : "--";
+      },
+    };
+
     const posMax = (m: number | undefined | null) =>
       typeof m === "number" && Number.isFinite(m) && m > 0 ? m : 0;
     syncPlot(
@@ -260,7 +285,7 @@ export function UPlotTelemetryCharts({
       latencyPlotRef,
       heightData,
       {
-        x: { time: true },
+        x: { time: false },
         height: {
           auto: true,
           range: (_u, min, max) => {
@@ -275,7 +300,7 @@ export function UPlotTelemetryCharts({
         },
       },
       [
-        commonAxes,
+        xAxisUtc,
         { ...commonAxes, scale: "height", size: 76, values: fmtAxis((n) => `#${n}`) },
         {
           ...commonAxes,
@@ -287,7 +312,7 @@ export function UPlotTelemetryCharts({
         },
       ],
       [
-        { label: "Time" },
+        xSeriesTime,
         mkSeries("Zebra Tip", "height", "#F4B728", 2),
         mkSeries("Zaino Indexed", "height", "#10B981", 1.75, undefined, [4, 3]),
         mkSeries("Lag (blocks)", "lag", "#F43F5E", 1.5, "rgba(244, 63, 94, 0.14)"),
@@ -299,15 +324,15 @@ export function UPlotTelemetryCharts({
       heightPlotRef,
       latencyData,
       {
-        x: { time: true },
+        x: { time: false },
         ms: {
           auto: true,
           range: (_u, _min, max) => [0, Math.max(15, Math.ceil((posMax(max) || 10) * 1.15))],
         },
       },
-      [commonAxes, { ...commonAxes, scale: "ms", size: 56, values: fmtAxis((n) => `${n}ms`) }],
+      [xAxisUtc, { ...commonAxes, scale: "ms", size: 56, values: fmtAxis((n) => `${n}ms`) }],
       [
-        { label: "Time" },
+        xSeriesTime,
         mkSeries("Zebra RPC (ms)", "ms", "#F4B728", 2, "rgba(244, 183, 40, 0.10)"),
         mkSeries("Zaino gRPC (ms)", "ms", "#38BDF8", 1.75, "rgba(56, 189, 248, 0.10)"),
       ],
@@ -358,7 +383,7 @@ export function UPlotTelemetryCharts({
   const noPts = history.timestampsSec.length < 2;
   const waitMsg = noPts && (
     <div className="flex min-h-[220px] items-center justify-center font-mono text-xs text-zinc-500">
-      Collecting telemetry ticks (need &ge; 2 samples to plot series)...
+      Waiting for &ge; 2 samples...
     </div>
   );
   const chartCls = noPts ? "hidden" : "min-h-[220px] w-full overflow-hidden";
@@ -372,9 +397,8 @@ export function UPlotTelemetryCharts({
         <div>
           <h3 className="text-sm font-semibold text-zinc-100">Synchronized Rolling Telemetry</h3>
           <p className="text-xs text-zinc-400">
-            Cursor-linked chain tip alignment, indexer block lag, and RPC/gRPC round-trip latencies
-            ({history.timestampsSec.length} samples in {activeWindow} window · drag horizontally to
-            zoom)
+            Tip alignment, lag, and RPC/gRPC latency ({history.timestampsSec.length} samples ·{" "}
+            {activeWindow} · drag to zoom)
           </p>
         </div>
 
@@ -468,10 +492,7 @@ export function UPlotTelemetryCharts({
           </>
         ) : (
           <div className="flex w-full flex-wrap items-center justify-between gap-2 text-[11px] text-zinc-500">
-            <span>
-              Hover crosshair over charts to inspect exact UTC tick, heights, lag, and RPC/gRPC
-              round-trip latencies
-            </span>
+            <span>Hover charts to inspect UTC tick, heights, lag, and latency</span>
             <span className="inline-flex items-center gap-3">
               <span className="inline-flex items-center gap-1">
                 <span className="h-2 w-2 rounded-xs bg-[#F4B728]/50" /> Lag &gt; 2b band
