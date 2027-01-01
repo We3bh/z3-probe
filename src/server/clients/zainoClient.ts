@@ -8,6 +8,12 @@ import {
   READ_ONLY_ZAINO_RPC_METHODS,
   type ZainoIndexerStatus,
 } from "../../shared/contracts.ts";
+import {
+  MAX_RPC_RESPONSE_BYTES,
+  parseJsonRpcResponse,
+  sanitizeClientError,
+  summarizeHttpErrorBody,
+} from "./httpResponse.ts";
 
 export const DEFAULT_ZAINO_GRPC_TARGET = "zaino:8137";
 
@@ -51,6 +57,8 @@ export const COMPACT_TX_STREAMER_DESCRIPTOR: Parameters<typeof protoLoader.fromJ
                             upgradeName: { type: "string", id: 16 },
                             upgradeHeight: { type: "uint64", id: 17 },
                             lightwalletProtocolVersion: { type: "string", id: 18 },
+                            pqTransparentSupport: { type: "bool", id: 19 },
+                            pqCompactSupport: { type: "bool", id: 20 },
                           },
                         },
                         CompactTxStreamer: {
@@ -133,17 +141,6 @@ function getCompactTxStreamerConstructor(): grpc.ServiceClientConstructor {
   }
   cachedServiceConstructor = ctor;
   return ctor;
-}
-
-function sanitizeClientError(error: unknown): string {
-  const raw = error instanceof Error ? error.message : String(error);
-  return raw
-    .replace(/(https?:\/\/)([^:\s/@]+):([^@\s/]+)@/gi, "$1[REDACTED_CREDENTIALS]@")
-    .replace(
-      /(Authorization\s*[:=]\s*(?:Basic|Bearer)\s+)[A-Za-z0-9+/=._-]+/gi,
-      "$1[REDACTED_AUTH]",
-    )
-    .replace(/__cookie__:[A-Za-z0-9+/=_-]+/g, "__cookie__:[REDACTED_COOKIE]");
 }
 
 type UnaryFn = (
@@ -267,15 +264,30 @@ export class ZainoGrpcClient {
     });
 
     if (!response.ok) {
-      throw new Error(`Zaino RPC HTTP ${response.status}`);
+      const detail = await summarizeHttpErrorBody(response, "Zaino RPC");
+      throw new Error(
+        detail
+          ? `Zaino RPC HTTP ${response.status}: ${detail}`
+          : `Zaino RPC HTTP ${response.status}`,
+      );
     }
 
-    const payload = (await response.json()) as {
-      result?: T;
-      error?: { code: number; message: string } | null;
-    };
-    if (payload.error) {
-      throw new Error(`Zaino RPC ${payload.error.code}: ${payload.error.message}`);
+    const payload = await parseJsonRpcResponse<T>(
+      response,
+      MAX_RPC_RESPONSE_BYTES,
+      "Zaino RPC",
+      method,
+    );
+    if (payload.error !== undefined && payload.error !== null) {
+      if (typeof payload.error === "object" && !Array.isArray(payload.error)) {
+        const code = typeof payload.error.code === "number" ? payload.error.code : -32000;
+        const msg =
+          typeof payload.error.message === "string"
+            ? payload.error.message
+            : String(payload.error.message ?? "Unknown JSON-RPC error");
+        throw new Error(`Zaino RPC ${code}: ${msg}`);
+      }
+      throw new Error(`Zaino RPC error for ${method}: ${String(payload.error)}`);
     }
     if (payload.result === undefined) {
       throw new Error(`Zaino RPC empty result for ${method}`);
@@ -344,6 +356,10 @@ export class ZainoGrpcClient {
           ? "syncing"
           : "online";
 
+      const backingSubversion = String(lightdInfo.zcashdSubversion ?? "").trim();
+      const hasPqTransparent = typeof lightdInfo.pqTransparentSupport === "boolean";
+      const hasPqCompact = typeof lightdInfo.pqCompactSupport === "boolean";
+
       return {
         connectivity,
         version: String(lightdInfo.version ?? ""),
@@ -352,6 +368,11 @@ export class ZainoGrpcClient {
         indexedHeight,
         consensusBranchId: String(lightdInfo.consensusBranchId ?? ""),
         grpcLatencyMs,
+        ...(backingSubversion ? { backingSubversion } : {}),
+        ...(hasPqTransparent
+          ? { pqTransparentSupport: Boolean(lightdInfo.pqTransparentSupport) }
+          : {}),
+        ...(hasPqCompact ? { pqCompactSupport: Boolean(lightdInfo.pqCompactSupport) } : {}),
         ...(rpcProbe
           ? {
               rpcReachable: rpcProbe.rpcReachable,

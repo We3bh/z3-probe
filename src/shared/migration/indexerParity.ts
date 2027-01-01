@@ -5,6 +5,7 @@
  * Dual-licensed under MIT OR Apache-2.0.
  */
 import type { DaemonConnectivity } from "../contracts.ts";
+import { evaluateNodeEosStatus, formatEosSummary } from "../eosSchedule.ts";
 
 export const READ_ONLY_ZAINO_PARITY_METHODS = [
   "GetLightdInfo",
@@ -32,6 +33,9 @@ export interface IndexerLightdInfoSnapshot {
   readonly upgradeName?: string;
   readonly upgradeHeight?: number;
   readonly lightwalletProtocolVersion?: string;
+  readonly zcashdSubversion?: string;
+  readonly pqTransparentSupport?: boolean;
+  readonly pqCompactSupport?: boolean;
 }
 
 export interface IndexerCompactBlockSnapshot {
@@ -40,6 +44,14 @@ export interface IndexerCompactBlockSnapshot {
   readonly txCount: number;
   readonly saplingOutputs: number;
   readonly orchardActions: number;
+  readonly ironwoodActions?: number;
+  readonly shieldedTxCount?: number;
+  readonly transparentOnlyTxCount?: number;
+  readonly pqVinCount?: number;
+  readonly pqVoutCount?: number;
+  readonly saplingTreeSize?: number;
+  readonly orchardTreeSize?: number;
+  readonly ironwoodTreeSize?: number;
 }
 
 export interface IndexerTreeStateSnapshot {
@@ -49,6 +61,7 @@ export interface IndexerTreeStateSnapshot {
   readonly time?: number;
   readonly saplingTreeRoot: string;
   readonly orchardTreeRoot: string;
+  readonly ironwoodTreeRoot?: string;
 }
 
 export interface IndexerProbeSnapshot {
@@ -282,6 +295,57 @@ export function compareIndexerSnapshots(
     "Info",
   );
 
+  if (lI.zcashdSubversion || tI.zcashdSubversion) {
+    const eosOf = (i: IndexerLightdInfoSnapshot) =>
+      evaluateNodeEosStatus({
+        subversion: i.zcashdSubversion,
+        chain: i.chainName,
+        tipHeight: i.blockHeight,
+      });
+    const lEos = eosOf(lI);
+    const tEos = eosOf(tI);
+    const fmtBacking = (sub?: string, eos?: ReturnType<typeof eosOf>) =>
+      eos ? `${sub || "(unset)"} · ${formatEosSummary(eos)}` : sub || "(unset)";
+    const eosSt: IndexerParityCheckStatus =
+      lEos?.status === "halted" || tEos?.status === "halted"
+        ? "fail"
+        : lEos?.status === "warning" || tEos?.status === "warning"
+          ? "warn"
+          : "pass";
+    add(
+      "lightd.backing_node",
+      "lightd_info",
+      "Backing Node / EOS",
+      eosSt,
+      fmtBacking(lI.zcashdSubversion, lEos),
+      fmtBacking(tI.zcashdSubversion, tEos),
+      eosSt === "fail" ? "EOS halted" : eosSt === "warn" ? "EOS warning" : "OK",
+    );
+  }
+
+  if (
+    lI.pqTransparentSupport ||
+    lI.pqCompactSupport ||
+    tI.pqTransparentSupport ||
+    tI.pqCompactSupport
+  ) {
+    const lT = Boolean(lI.pqTransparentSupport);
+    const lC = Boolean(lI.pqCompactSupport);
+    const tT = Boolean(tI.pqTransparentSupport);
+    const tC = Boolean(tI.pqCompactSupport);
+    const pqSt: IndexerParityCheckStatus =
+      (lT && !tT) || (lC && !tC) ? "fail" : lT === tT && lC === tC ? "pass" : "warn";
+    add(
+      "lightd.pq_support",
+      "lightd_info",
+      "GetLightdInfo.pqSupport",
+      pqSt,
+      `pqT=${lT} pqC=${lC}`,
+      `pqT=${tT} pqC=${tC}`,
+      pqSt === "fail" ? "Target drops PQ" : pqSt === "pass" ? "Aligned" : "Target adds PQ",
+    );
+  }
+
   const fmtUp = (i: IndexerLightdInfoSnapshot) =>
     i.upgradeName || (i.upgradeHeight ?? 0) > 0
       ? `${i.upgradeName || "scheduled"}@${i.upgradeHeight ?? 0}`
@@ -333,46 +397,99 @@ export function compareIndexerSnapshots(
   const lb = legacy.compactBlock;
   const tb = target.compactBlock;
   if (lb || tb) {
-    runBatch(
-      "compact_block",
-      !lb || !tb
-        ? [
-            [
-              "block.presence",
-              `GetBlock(${referenceHeight})`,
-              false,
-              lb ? `#${lb.height}` : "missing",
-              tb ? `#${tb.height}` : "missing",
-              "Missing",
-            ],
-          ]
-        : [
-            [
-              "block.hash",
-              `GetBlock(${tb.height}).hash`,
-              lb.height === tb.height && hexEq(lb.hashHex, tb.hashHex),
-              `#${lb.height} ${shortHex(lb.hashHex)}`,
-              `#${tb.height} ${shortHex(tb.hashHex)}`,
-              "Mismatch",
-            ],
-            [
-              "block.tx_count",
-              `GetBlock(${tb.height}).vtx`,
-              lb.txCount === tb.txCount,
-              String(lb.txCount),
-              String(tb.txCount),
-              "Mismatch",
-            ],
-            [
-              "block.shielded_counts",
-              `GetBlock(${tb.height}).shielded`,
-              lb.saplingOutputs === tb.saplingOutputs && lb.orchardActions === tb.orchardActions,
-              `${lb.saplingOutputs}/${lb.orchardActions}`,
-              `${tb.saplingOutputs}/${tb.orchardActions}`,
-              "Mismatch",
-            ],
-          ],
-    );
+    if (!lb || !tb) {
+      add(
+        "block.presence",
+        "compact_block",
+        `GetBlock(${referenceHeight})`,
+        "fail",
+        lb ? `#${lb.height}` : "missing",
+        tb ? `#${tb.height}` : "missing",
+        "Missing",
+      );
+    } else {
+      const hLbl = `GetBlock(${tb.height})`;
+      const hasIrw = lb.ironwoodActions !== undefined || tb.ironwoodActions !== undefined;
+      const shieldedOk =
+        lb.saplingOutputs === tb.saplingOutputs &&
+        lb.orchardActions === tb.orchardActions &&
+        (!hasIrw || (lb.ironwoodActions ?? 0) === (tb.ironwoodActions ?? 0));
+      const tFilterDelta =
+        lb.txCount !== tb.txCount &&
+        lb.shieldedTxCount !== undefined &&
+        lb.shieldedTxCount === tb.shieldedTxCount &&
+        shieldedOk &&
+        (lb.transparentOnlyTxCount ?? 0) !== (tb.transparentOnlyTxCount ?? 0);
+      const vtxSt: IndexerParityCheckStatus =
+        lb.txCount === tb.txCount ? "pass" : tFilterDelta ? "warn" : "fail";
+      const fmtVtx = (b: IndexerCompactBlockSnapshot) =>
+        b.shieldedTxCount !== undefined && (b.transparentOnlyTxCount ?? 0) > 0
+          ? `${b.txCount} (${b.shieldedTxCount}s/${b.transparentOnlyTxCount}t)`
+          : String(b.txCount);
+      const fmtSh = (b: IndexerCompactBlockSnapshot) =>
+        hasIrw
+          ? `${b.saplingOutputs}/${b.orchardActions}/${b.ironwoodActions ?? 0}`
+          : `${b.saplingOutputs}/${b.orchardActions}`;
+
+      runBatch("compact_block", [
+        [
+          "block.hash",
+          `${hLbl}.hash`,
+          lb.height === tb.height && hexEq(lb.hashHex, tb.hashHex),
+          `#${lb.height} ${shortHex(lb.hashHex)}`,
+          `#${tb.height} ${shortHex(tb.hashHex)}`,
+          "Mismatch",
+        ],
+      ]);
+      add(
+        "block.tx_count",
+        "compact_block",
+        `${hLbl}.vtx`,
+        vtxSt,
+        fmtVtx(lb),
+        fmtVtx(tb),
+        vtxSt === "pass"
+          ? "OK"
+          : vtxSt === "warn"
+            ? `Shielded vtx match (${lb.shieldedTxCount}); transparent-only delta`
+            : "Mismatch",
+      );
+      const extraBlockChecks: Array<readonly [string, string, boolean, string, string, string]> = [
+        ["block.shielded_counts", `${hLbl}.shielded`, shieldedOk, fmtSh(lb), fmtSh(tb), "Mismatch"],
+      ];
+      if (
+        (lb.pqVinCount ?? 0) +
+          (lb.pqVoutCount ?? 0) +
+          (tb.pqVinCount ?? 0) +
+          (tb.pqVoutCount ?? 0) >
+        0
+      ) {
+        const lPq = `${lb.pqVinCount ?? 0}/${lb.pqVoutCount ?? 0}`;
+        const tPq = `${tb.pqVinCount ?? 0}/${tb.pqVoutCount ?? 0}`;
+        extraBlockChecks.push(["block.pq_counts", `${hLbl}.pq`, lPq === tPq, lPq, tPq, "Mismatch"]);
+      }
+      if (
+        (lb.ironwoodTreeSize ?? 0) +
+          (tb.ironwoodTreeSize ?? 0) +
+          (lb.orchardTreeSize ?? 0) +
+          (tb.orchardTreeSize ?? 0) +
+          (lb.saplingTreeSize ?? 0) +
+          (tb.saplingTreeSize ?? 0) >
+        0
+      ) {
+        const lM = `${lb.saplingTreeSize ?? 0}/${lb.orchardTreeSize ?? 0}/${lb.ironwoodTreeSize ?? 0}`;
+        const tM = `${tb.saplingTreeSize ?? 0}/${tb.orchardTreeSize ?? 0}/${tb.ironwoodTreeSize ?? 0}`;
+        extraBlockChecks.push([
+          "block.tree_sizes",
+          `${hLbl}.treeSizes`,
+          lM === tM,
+          lM,
+          tM,
+          "Mismatch",
+        ]);
+      }
+      runBatch("compact_block", extraBlockChecks);
+    }
   }
 
   const lt = legacy.treeState;
@@ -416,6 +533,18 @@ export function compareIndexerSnapshots(
               shortHex(tt.orchardTreeRoot),
               "Diverged",
             ],
+            ...(lt.ironwoodTreeRoot || tt.ironwoodTreeRoot
+              ? ([
+                  [
+                    "tree.ironwood_root",
+                    `GetTreeState(${tt.height}).ironwoodTree`,
+                    hexEq(lt.ironwoodTreeRoot, tt.ironwoodTreeRoot),
+                    shortHex(lt.ironwoodTreeRoot),
+                    shortHex(tt.ironwoodTreeRoot),
+                    "Diverged",
+                  ],
+                ] as const)
+              : []),
           ],
     );
   }
@@ -613,20 +742,20 @@ function unquote(raw: string): string {
 
 function parseLwdFlags(src: string): Array<{ flag: string; value?: string }> {
   const out: Array<{ flag: string; value?: string }> = [];
+  const pushFlag = (flag: string, value: string | undefined): boolean => {
+    const meta = FLAG_META[flag];
+    if (!meta) return false;
+    if (!meta[1] || value === undefined || (value.toLowerCase() !== "false" && value !== "0")) {
+      out.push(value !== undefined ? { flag, value } : { flag });
+    }
+    return true;
+  };
   for (const raw of src.replace(/\\\r?\n/g, " ").split(/\r?\n/)) {
     const line = raw.trim();
     if (!line || line[0] === "#" || line[0] === ";") continue;
     const kv = /^([a-z][a-z0-9-]+)\s*:\s*(.+)$/i.exec(line);
-    if (kv) {
-      const flag = `--${kv[1]!.toLowerCase()}`;
-      const meta = FLAG_META[flag];
-      if (meta) {
-        const value = unquote(kv[2]!.replace(/\s+#.*$/, ""));
-        if (!meta[1] || (value.toLowerCase() !== "false" && value !== "0")) {
-          out.push({ flag, value });
-        }
-        continue;
-      }
+    if (kv && pushFlag(`--${kv[1]!.toLowerCase()}`, unquote(kv[2]!.replace(/\s+#.*$/, "")))) {
+      continue;
     }
     const toks = (
       line
@@ -644,35 +773,24 @@ function parseLwdFlags(src: string): Array<{ flag: string; value?: string }> {
       const meta = FLAG_META[flag];
       if (!meta) continue;
       const iv = eq >= 0 ? unquote(tok.slice(eq + 1)) : undefined;
-      if (!meta[1]) {
-        out.push({
-          flag,
-          value: iv ?? (i + 1 < toks.length && !toks[i + 1]!.startsWith("--") ? toks[++i]! : ""),
-        });
-      } else if (iv === undefined || (iv.toLowerCase() !== "false" && iv !== "0")) {
-        out.push(iv !== undefined ? { flag, value: iv } : { flag });
-      }
+      pushFlag(
+        flag,
+        meta[1]
+          ? iv
+          : (iv ?? (i + 1 < toks.length && !toks[i + 1]!.startsWith("--") ? toks[++i]! : "")),
+      );
     }
   }
   return out;
 }
 
-const LOG_SET = new Set(["trace", "debug", "info", "warn", "error"]);
+const LOG_LEVELS = ["error", "warn", "info", "debug", "trace"] as const;
+const LOG_SET = new Set<string>(LOG_LEVELS);
 function mapLog(raw: string): string {
   const t = raw.trim().toLowerCase();
   if (LOG_SET.has(t)) return t;
   const n = Number(t);
-  return !Number.isFinite(n)
-    ? "info"
-    : n >= 8
-      ? "trace"
-      : n >= 6
-        ? "debug"
-        : n >= 4
-          ? "info"
-          : n >= 2
-            ? "warn"
-            : "error";
+  return Number.isFinite(n) ? LOG_LEVELS[Math.min(4, Math.max(0, Math.floor(n / 2)))]! : "info";
 }
 
 export function migrateLightwalletdToZainoToml(sourceText: string): ZainoConfigMigrationResult {
@@ -685,28 +803,14 @@ export function migrateLightwalletdToZainoToml(sourceText: string): ZainoConfigM
       warnings.push(w);
     }
   };
-
-  let grpcAddr = "0.0.0.0:8137";
-  let rpcAddr: string | null = null;
-  let zcashConf = "";
-  let cacheDir = "/var/lib/zaino";
-  let tlsCert: string | null = null;
-  let tlsKey: string | null = null;
-  let noTls = false;
-  let logLevel = "info";
+  const vals: Record<string, string> = {};
 
   for (const item of parseLwdFlags(sourceText)) {
     const val = item.value?.trim() ?? "";
     const meta = FLAG_META[item.flag]!;
-    if (item.flag === "--grpc-bind-addr" && val) grpcAddr = val;
-    else if (item.flag === "--http-bind-addr" && val) rpcAddr = val;
-    else if (item.flag === "--zcash-conf-path") zcashConf = val;
-    else if (item.flag === "--data-dir-path" && val) cacheDir = `${val.replace(/\/+$/, "")}-zaino`;
-    else if (item.flag === "--log-level") logLevel = mapLog(val);
-    else if (item.flag === "--tls-cert" && val) tlsCert = val;
-    else if (item.flag === "--tls-key" && val) tlsKey = val;
-    else if (item.flag === "--no-tls-very-insecure") noTls = true;
-
+    if (val || meta[1] || (item.flag === "--log-level" && item.value !== undefined)) {
+      vals[item.flag] = val;
+    }
     mappedFlags.push({
       flag: item.flag,
       ...(item.value !== undefined ? { value: val } : {}),
@@ -715,6 +819,17 @@ export function migrateLightwalletdToZainoToml(sourceText: string): ZainoConfigM
     });
     if (meta[3]) addWarn(`${item.flag}: ${meta[2]}`);
   }
+
+  const grpcAddr = vals["--grpc-bind-addr"] || "0.0.0.0:8137";
+  const rpcAddr = vals["--http-bind-addr"] || null;
+  const zcashConf = vals["--zcash-conf-path"] || "";
+  const cacheDir = vals["--data-dir-path"]
+    ? `${vals["--data-dir-path"].replace(/\/+$/, "")}-zaino`
+    : "/var/lib/zaino";
+  const tlsCert = vals["--tls-cert"] || null;
+  const tlsKey = vals["--tls-key"] || null;
+  const noTls = "--no-tls-very-insecure" in vals;
+  const logLevel = vals["--log-level"] !== undefined ? mapLog(vals["--log-level"]) : "info";
 
   const hay = `${sourceText}\n${zcashConf}`.toLowerCase();
   const net =
@@ -729,8 +844,7 @@ export function migrateLightwalletdToZainoToml(sourceText: string): ZainoConfigM
   }
 
   const q = (s: string) => JSON.stringify(s);
-  const zGrpcPort = net === "Mainnet" ? 8230 : 18230;
-  const zRpcPort = net === "Mainnet" ? 8232 : 18232;
+  const pOff = net === "Mainnet" ? 0 : 10_000;
   const lines = [
     `# Generated zainod.toml for ZcashFoundation/z3 (RUST_LOG=${logLevel})`,
     'backend = "fetch"',
@@ -751,8 +865,8 @@ export function migrateLightwalletdToZainoToml(sourceText: string): ZainoConfigM
       : []),
     "",
     "[validator_settings]",
-    `validator_grpc_listen_address = ${q(`zebra:${zGrpcPort}`)}`,
-    `validator_jsonrpc_listen_address = ${q(`zebra:${zRpcPort}`)}`,
+    `validator_grpc_listen_address = ${q(`zebra:${8230 + pOff}`)}`,
+    `validator_jsonrpc_listen_address = ${q(`zebra:${8232 + pOff}`)}`,
     'validator_cookie_path = "/var/run/auth/.cookie"',
     "",
     "[storage.database]",

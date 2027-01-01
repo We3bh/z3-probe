@@ -9,18 +9,33 @@ import {
   normalizeChainIdentifier,
   normalizeHexIdentifier,
 } from "../../shared/migration/indexerParity.ts";
+import {
+  cancelResponseBody,
+  MAX_ERROR_BODY_BYTES,
+  readResponseTextBounded,
+  sanitizeClientError,
+} from "../clients/httpResponse.ts";
 
 export const DEFAULT_ALERT_LAG_THRESHOLD_BLOCKS = 10;
 export const DEFAULT_ALERT_COOLDOWN_MS = 60_000;
 export const DEFAULT_ALERT_TIMEOUT_MS = 3000;
 
-export type Z3AlertName = "Z3IndexerLagHigh" | "Z3ConsensusBranchMismatch" | "Z3DaemonOffline";
+export type Z3AlertName =
+  "Z3IndexerLagHigh" | "Z3ConsensusBranchMismatch" | "Z3DaemonOffline" | "Z3NodeEosImminent";
 
 export interface AlertmanagerV2Alert {
   readonly labels: Readonly<Record<string, string>>;
   readonly annotations: Readonly<Record<string, string>>;
   readonly startsAt: string;
   readonly endsAt?: string;
+}
+
+export interface AlertDeliveryFailure {
+  readonly errorMessage: string;
+  readonly statusCode?: number;
+  readonly endpointUrl: string;
+  readonly payloadCount: number;
+  readonly timestampMs: number;
 }
 
 export interface AlertDispatcherConfig {
@@ -33,6 +48,8 @@ export interface AlertDispatcherConfig {
   readonly skipDemoMode?: boolean;
   readonly nowFn?: () => number;
   readonly fetchImpl?: typeof fetch;
+  readonly onDeliveryError?: (failure: AlertDeliveryFailure) => void;
+  readonly logWarning?: (message: string) => void;
 }
 
 export interface AlertEvaluationResult {
@@ -41,6 +58,7 @@ export interface AlertEvaluationResult {
   readonly resolved: number;
   readonly suppressed: number;
   readonly deliveryFailed: boolean;
+  readonly deliveryError?: string;
   readonly payloads: AlertmanagerV2Alert[];
 }
 
@@ -50,6 +68,8 @@ export interface AlertDispatcherStats {
   readonly suppressedCount: number;
   readonly failedDeliveries: number;
   readonly activeAlertKeys: string[];
+  readonly lastDeliveryError?: string;
+  readonly lastDeliveryErrorAtMs?: number;
 }
 
 interface TrackedAlertState {
@@ -83,6 +103,23 @@ function isServiceReachable(connectivity: string): boolean {
   return connectivity === "online" || connectivity === "syncing" || connectivity === "degraded";
 }
 
+function areLabelsEqual(
+  a: Readonly<Record<string, string>>,
+  b: Readonly<Record<string, string>>,
+): boolean {
+  const keysA = Object.keys(a);
+  const keysB = Object.keys(b);
+  if (keysA.length !== keysB.length) return false;
+  for (const key of keysA) {
+    if (a[key] !== b[key]) return false;
+  }
+  return true;
+}
+
+function sanitizeAlertText(raw: string): string {
+  return sanitizeClientError(raw);
+}
+
 export class AlertDispatcher {
   private readonly endpointUrl: string;
   private readonly lagThresholdBlocks: number;
@@ -93,12 +130,16 @@ export class AlertDispatcher {
   private readonly skipDemoMode: boolean;
   private readonly nowFn: () => number;
   private readonly fetchImpl: typeof fetch;
+  private readonly onDeliveryError?: (failure: AlertDeliveryFailure) => void;
+  private readonly logWarning: (message: string) => void;
   private readonly states = new Map<string, TrackedAlertState>();
 
   private sentFiringCount = 0;
   private sentResolvedCount = 0;
   private suppressedCount = 0;
   private failedDeliveries = 0;
+  private lastDeliveryError?: string;
+  private lastDeliveryErrorAtMs?: number;
 
   constructor(config: AlertDispatcherConfig = {}) {
     const rawUrl = config.alertmanagerUrl ?? process.env.ALERTMANAGER_URL ?? "";
@@ -124,6 +165,12 @@ export class AlertDispatcher {
     this.skipDemoMode = config.skipDemoMode ?? false;
     this.nowFn = config.nowFn ?? (() => Date.now());
     this.fetchImpl = config.fetchImpl ?? fetch;
+    this.onDeliveryError = config.onDeliveryError;
+    this.logWarning =
+      config.logWarning ??
+      ((message: string) => {
+        process.stderr.write(`${message}\n`);
+      });
   }
 
   public isEnabled(): boolean {
@@ -147,6 +194,12 @@ export class AlertDispatcher {
       suppressedCount: this.suppressedCount,
       failedDeliveries: this.failedDeliveries,
       activeAlertKeys,
+      ...(this.lastDeliveryError !== undefined
+        ? { lastDeliveryError: this.lastDeliveryError }
+        : {}),
+      ...(this.lastDeliveryErrorAtMs !== undefined
+        ? { lastDeliveryErrorAtMs: this.lastDeliveryErrorAtMs }
+        : {}),
     };
   }
 
@@ -155,7 +208,14 @@ export class AlertDispatcher {
    */
   public attach(poller: SnapshotEventSource): () => void {
     const onSnapshot = (snapshot: Z3HealthSnapshot): void => {
-      void this.evaluate(snapshot);
+      void this.evaluate(snapshot).catch((error) => {
+        const msg = sanitizeAlertText(error instanceof Error ? error.message : String(error));
+        try {
+          this.logWarning(`[z3-probe] AlertDispatcher evaluation error: ${msg}`);
+        } catch {
+          // Never allow logger callbacks to crash poller event dispatch
+        }
+      });
     };
     poller.on("snapshot", onSnapshot);
     return () => {
@@ -165,7 +225,7 @@ export class AlertDispatcher {
 
   /**
    * Evaluates a `Z3HealthSnapshot` tick for state transitions and dispatches firing or
-   * resolved AlertManager v2 webhook payloads while swallowing all I/O failures safely.
+   * resolved AlertManager v2 webhook payloads while logging and surfacing failures safely.
    */
   public async evaluate(snapshot: Z3HealthSnapshot): Promise<AlertEvaluationResult> {
     if (!this.isEnabled() || (this.skipDemoMode && snapshot.demoMode)) {
@@ -184,6 +244,7 @@ export class AlertDispatcher {
     const conditions = this.buildConditions(snapshot);
 
     const payloads: AlertmanagerV2Alert[] = [];
+    const pendingTransitions: Array<() => void> = [];
     let firingPayloads = 0;
     let resolvedPayloads = 0;
     let suppressed = 0;
@@ -193,11 +254,50 @@ export class AlertDispatcher {
 
       if (cond.active) {
         if (!existing?.firing) {
-          this.states.set(cond.key, {
+          const nextState: TrackedAlertState = {
             firing: true,
             startsAtMs: nowMs,
             lastSentAtMs: nowMs,
             labels: cond.labels,
+          };
+          pendingTransitions.push(() => {
+            this.states.set(cond.key, nextState);
+          });
+          payloads.push({
+            labels: cond.labels,
+            annotations: cond.firingAnnotations,
+            startsAt: nowIso,
+          });
+          firingPayloads += 1;
+        } else if (!areLabelsEqual(existing.labels, cond.labels)) {
+          const priorStartsAtIso = new Date(existing.startsAtMs).toISOString();
+          const severityChanged =
+            existing.labels.severity &&
+            cond.labels.severity &&
+            existing.labels.severity !== cond.labels.severity;
+          const priorSummary = severityChanged
+            ? `${cond.labels.alertname ?? cond.key} transitioned (${existing.labels.severity} -> ${cond.labels.severity})`
+            : (cond.resolvedAnnotations.summary ?? cond.firingAnnotations.summary ?? "");
+          const priorDescription = cond.firingAnnotations.description;
+          payloads.push({
+            labels: existing.labels,
+            annotations: {
+              ...(priorSummary ? { summary: priorSummary } : {}),
+              ...(priorDescription ? { description: priorDescription } : {}),
+            },
+            startsAt: priorStartsAtIso,
+            endsAt: nowIso,
+          });
+          resolvedPayloads += 1;
+
+          const nextState: TrackedAlertState = {
+            firing: true,
+            startsAtMs: nowMs,
+            lastSentAtMs: nowMs,
+            labels: cond.labels,
+          };
+          pendingTransitions.push(() => {
+            this.states.set(cond.key, nextState);
           });
           payloads.push({
             labels: cond.labels,
@@ -206,21 +306,24 @@ export class AlertDispatcher {
           });
           firingPayloads += 1;
         } else if (nowMs - existing.lastSentAtMs >= this.cooldownMs) {
-          existing.lastSentAtMs = nowMs;
+          pendingTransitions.push(() => {
+            existing.lastSentAtMs = nowMs;
+          });
           payloads.push({
-            labels: existing.labels,
+            labels: cond.labels,
             annotations: cond.firingAnnotations,
             startsAt: new Date(existing.startsAtMs).toISOString(),
           });
           firingPayloads += 1;
         } else {
           suppressed += 1;
-          this.suppressedCount += 1;
         }
       } else if (existing?.firing) {
         const startsAtIso = new Date(existing.startsAtMs).toISOString();
-        existing.firing = false;
-        existing.lastSentAtMs = nowMs;
+        pendingTransitions.push(() => {
+          existing.firing = false;
+          existing.lastSentAtMs = nowMs;
+        });
         payloads.push({
           labels: existing.labels,
           annotations: cond.resolvedAnnotations,
@@ -230,6 +333,8 @@ export class AlertDispatcher {
         resolvedPayloads += 1;
       }
     }
+
+    this.suppressedCount += suppressed;
 
     if (payloads.length === 0) {
       return {
@@ -242,12 +347,36 @@ export class AlertDispatcher {
       };
     }
 
-    const delivered = await this.postAlertsSafe(payloads);
-    if (delivered) {
+    const delivery = await this.postAlertsSafe(payloads);
+    if (delivery.ok) {
+      for (const apply of pendingTransitions) {
+        apply();
+      }
       this.sentFiringCount += firingPayloads;
       this.sentResolvedCount += resolvedPayloads;
     } else {
       this.failedDeliveries += 1;
+      this.lastDeliveryError = delivery.errorMessage;
+      this.lastDeliveryErrorAtMs = nowMs;
+      const safeEndpoint = sanitizeAlertText(this.endpointUrl);
+      try {
+        this.logWarning(
+          `[z3-probe] AlertManager webhook delivery failed (${delivery.errorMessage}) [endpoint=${safeEndpoint}, payloads=${payloads.length}, failedDeliveries=${this.failedDeliveries}]`,
+        );
+      } catch {
+        // Never allow logger callbacks to disrupt poller evaluation
+      }
+      try {
+        this.onDeliveryError?.({
+          errorMessage: delivery.errorMessage,
+          ...(delivery.statusCode !== undefined ? { statusCode: delivery.statusCode } : {}),
+          endpointUrl: safeEndpoint,
+          payloadCount: payloads.length,
+          timestampMs: nowMs,
+        });
+      } catch {
+        // Never allow error hook callbacks to disrupt poller evaluation
+      }
     }
 
     return {
@@ -255,7 +384,8 @@ export class AlertDispatcher {
       dispatched: firingPayloads,
       resolved: resolvedPayloads,
       suppressed,
-      deliveryFailed: !delivered,
+      deliveryFailed: !delivery.ok,
+      ...(!delivery.ok ? { deliveryError: delivery.errorMessage } : {}),
       payloads,
     };
   }
@@ -397,10 +527,39 @@ export class AlertDispatcher {
       });
     }
 
+    // 4. Z3NodeEosImminent (only when validator reports a verified Mainnet EOS schedule)
+    const eosStatus = snapshot.zebra.eosStatus;
+    const eosActive = zebraReachable && (eosStatus === "warning" || eosStatus === "halted");
+    const eosSeverity = eosStatus === "halted" ? "critical" : "warning";
+    const clientLabel = snapshot.zebra.clientKind === "zakura" ? "Zakura" : "Zebra";
+    conditions.push({
+      key: "Z3NodeEosImminent",
+      active: eosActive,
+      labels: {
+        alertname: "Z3NodeEosImminent",
+        service: snapshot.zebra.clientKind === "zakura" ? "zakura" : "zebra",
+        severity: eosSeverity,
+        instance: this.instanceLabel,
+      },
+      firingAnnotations: {
+        summary:
+          eosStatus === "halted"
+            ? `${clientLabel} reached EOS halt height #${snapshot.zebra.eosHeight ?? 0}`
+            : `${clientLabel} approaching EOS halt height #${snapshot.zebra.eosHeight ?? 0} (${snapshot.zebra.eosRemainingBlocks ?? 0} blocks left)`,
+        description: `Subversion="${snapshot.zebra.subversion || "unknown"}", tip=${snapshot.zebra.blocks}, eosHeight=${snapshot.zebra.eosHeight ?? 0}.`,
+      },
+      resolvedAnnotations: {
+        summary: `${clientLabel} EOS halt window cleared`,
+        description: `Subversion="${snapshot.zebra.subversion || "unknown"}", tip=${snapshot.zebra.blocks}.`,
+      },
+    });
+
     return conditions;
   }
 
-  private async postAlertsSafe(payloads: readonly AlertmanagerV2Alert[]): Promise<boolean> {
+  private async postAlertsSafe(
+    payloads: readonly AlertmanagerV2Alert[],
+  ): Promise<{ ok: true } | { ok: false; statusCode?: number; errorMessage: string }> {
     try {
       const response = await this.fetchImpl(this.endpointUrl, {
         method: "POST",
@@ -408,10 +567,38 @@ export class AlertDispatcher {
         body: JSON.stringify(payloads),
         signal: AbortSignal.timeout(this.timeoutMs),
       });
-      return response.ok;
-    } catch {
+      if (response.ok) {
+        await cancelResponseBody(response);
+        return { ok: true };
+      }
+
+      let bodySnippet = "";
+      try {
+        bodySnippet = await readResponseTextBounded(
+          response,
+          MAX_ERROR_BODY_BYTES,
+          "AlertManager webhook",
+          { truncateOnLimit: true },
+        );
+      } catch {
+        bodySnippet = "";
+      }
+      const cleaned = sanitizeAlertText(bodySnippet.replace(/\s+/g, " ").trim()).slice(0, 200);
+      const errorMessage = cleaned
+        ? `HTTP ${response.status}: ${cleaned}`
+        : `HTTP ${response.status}`;
+      return {
+        ok: false,
+        statusCode: response.status,
+        errorMessage,
+      };
+    } catch (error) {
       // Never propagate webhook transport errors into Z3Poller ticks
-      return false;
+      const raw = error instanceof Error ? `${error.name}: ${error.message}` : String(error);
+      return {
+        ok: false,
+        errorMessage: sanitizeAlertText(raw),
+      };
     }
   }
 }

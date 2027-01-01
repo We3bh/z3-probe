@@ -7,6 +7,16 @@ import {
   type ValuePoolSummary,
   type ZebraNodeStatus,
 } from "../../shared/contracts.ts";
+import { detectValidatorClient, evaluateNodeEosStatus } from "../../shared/eosSchedule.ts";
+import {
+  cancelResponseBody,
+  MAX_METRICS_RESPONSE_BYTES,
+  MAX_RPC_RESPONSE_BYTES,
+  parseJsonRpcResponse,
+  readResponseTextBounded,
+  sanitizeClientError,
+  summarizeHttpErrorBody,
+} from "./httpResponse.ts";
 
 export interface ZebraClientConfig {
   rpcUrl: string;
@@ -18,16 +28,11 @@ export interface ZebraClientConfig {
   timeoutMs?: number;
 }
 
-interface JsonRpcResponse<T> {
-  result?: T;
-  error?: { code: number; message: string } | null;
-}
-
 export class ZebraHttpError extends Error {
   public readonly status: number;
 
-  constructor(status: number) {
-    super(`Zebra HTTP ${status}`);
+  constructor(status: number, detail?: string) {
+    super(detail ? `Zebra HTTP ${status}: ${detail}` : `Zebra HTTP ${status}`);
     this.name = "ZebraHttpError";
     this.status = status;
   }
@@ -47,17 +52,6 @@ function normalizeHealthBaseUrl(rawUrl?: string): string | undefined {
   const trimmed = (rawUrl ?? "").trim();
   if (!trimmed) return undefined;
   return trimmed.replace(/\/(healthy|ready)\/?$/i, "").replace(/\/+$/, "");
-}
-
-function sanitizeClientError(error: unknown): string {
-  const raw = error instanceof Error ? error.message : String(error);
-  return raw
-    .replace(/(https?:\/\/)([^:\s/@]+):([^@\s/]+)@/gi, "$1[REDACTED_CREDENTIALS]@")
-    .replace(
-      /(Authorization\s*[:=]\s*(?:Basic|Bearer)\s+)[A-Za-z0-9+/=._-]+/gi,
-      "$1[REDACTED_AUTH]",
-    )
-    .replace(/__cookie__:[A-Za-z0-9+/=_-]+/g, "__cookie__:[REDACTED_COOKIE]");
 }
 
 function toFiniteNumber(value: unknown, fallback = 0): number {
@@ -225,9 +219,11 @@ export class ZebraRpcClient {
     if (response.status === 401 && this.cookiePath && !signal?.aborted) {
       try {
         authHeaders = await this.buildAuthHeader(true);
+        await cancelResponseBody(response);
         response = await this.executeRpcRequest(method, params, authHeaders, signal);
       } catch (retryError) {
         if (signal?.aborted || isAbortError(retryError)) {
+          await cancelResponseBody(response);
           throw retryError;
         }
         // Keep the 401 response so pollStatus() reports "degraded" (RPC reachable, auth required).
@@ -235,12 +231,26 @@ export class ZebraRpcClient {
     }
 
     if (!response.ok) {
-      throw new ZebraHttpError(response.status);
+      const detail = await summarizeHttpErrorBody(response, "Zebra RPC");
+      throw new ZebraHttpError(response.status, detail);
     }
 
-    const payload = (await response.json()) as JsonRpcResponse<T>;
-    if (payload.error) {
-      throw new ZebraRpcError(payload.error.code, payload.error.message);
+    const payload = await parseJsonRpcResponse<T>(
+      response,
+      MAX_RPC_RESPONSE_BYTES,
+      "Zebra RPC",
+      method,
+    );
+    if (payload.error !== undefined && payload.error !== null) {
+      if (typeof payload.error === "object" && !Array.isArray(payload.error)) {
+        const code = typeof payload.error.code === "number" ? payload.error.code : -32000;
+        const msg =
+          typeof payload.error.message === "string"
+            ? payload.error.message
+            : String(payload.error.message ?? "Unknown JSON-RPC error");
+        throw new ZebraRpcError(code, msg);
+      }
+      throw new Error(`Zebra RPC error for ${method}: ${String(payload.error)}`);
     }
     if (payload.result === undefined) {
       throw new Error(`Zebra RPC empty result for ${method}`);
@@ -259,8 +269,15 @@ export class ZebraRpcClient {
         method: "GET",
         signal: buildRequestSignal(this.timeoutMs, signal),
       });
-      if (!response.ok) return {};
-      const rawText = await response.text();
+      if (!response.ok) {
+        await cancelResponseBody(response);
+        return {};
+      }
+      const rawText = await readResponseTextBounded(
+        response,
+        MAX_METRICS_RESPONSE_BYTES,
+        "Zebra metrics",
+      );
       return parsePrometheusCounters(rawText);
     } catch {
       return {};
@@ -278,6 +295,7 @@ export class ZebraRpcClient {
           method: "GET",
           signal: buildRequestSignal(this.timeoutMs, signal),
         });
+        await cancelResponseBody(res);
         return res.ok;
       } catch {
         return false;
@@ -372,18 +390,30 @@ export class ZebraRpcClient {
           ? rawConsensus.nextblock.trim()
           : undefined;
       const valuePools = parseZebraValuePools(chainInfo.valuePools);
+      const chain = typeof chainInfo.chain === "string" ? chainInfo.chain : "unknown";
+      const subversion = typeof netInfo.subversion === "string" ? netInfo.subversion : "";
+      const detectedClient = detectValidatorClient(subversion);
+      const eos = evaluateNodeEosStatus({ subversion, chain, tipHeight: blocks });
 
       return {
         connectivity,
-        chain: typeof chainInfo.chain === "string" ? chainInfo.chain : "unknown",
+        chain,
         blocks,
         headers,
         estimatedHeight: toFiniteNumber(chainInfo.estimatedheight, headers),
         verificationProgress: toFiniteNumber(chainInfo.verificationprogress, 0),
         peerCount: toFiniteNumber(netInfo.connections, 0),
         mempoolTxCount: toFiniteNumber(mempoolInfo.size, 0),
-        subversion: typeof netInfo.subversion === "string" ? netInfo.subversion : "",
+        subversion,
         rpcLatencyMs,
+        ...(detectedClient.kind !== "unknown" ? { clientKind: detectedClient.kind } : {}),
+        ...(eos
+          ? {
+              eosHeight: eos.eosHeight,
+              eosRemainingBlocks: eos.remainingBlocks,
+              eosStatus: eos.status,
+            }
+          : {}),
         ...(consensusBranchId ? { consensusBranchId } : {}),
         ...(nextBlockBranchId ? { nextBlockBranchId } : {}),
         ...(valuePools ? { valuePools } : {}),

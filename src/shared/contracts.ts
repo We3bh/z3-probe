@@ -70,6 +70,10 @@ export interface ZebraNodeStatus {
   mempoolTxCount: number;
   subversion: string;
   rpcLatencyMs: number;
+  clientKind?: "zebra" | "zakura" | "unknown";
+  eosHeight?: number;
+  eosRemainingBlocks?: number;
+  eosStatus?: "ok" | "warning" | "halted";
   consensusBranchId?: string;
   nextBlockBranchId?: string;
   valuePools?: ValuePoolSummary[];
@@ -87,6 +91,9 @@ export interface ZainoIndexerStatus {
   indexedHeight: number;
   consensusBranchId: string;
   grpcLatencyMs: number;
+  backingSubversion?: string;
+  pqTransparentSupport?: boolean;
+  pqCompactSupport?: boolean;
   rpcReachable?: boolean;
   rpcLatencyMs?: number;
   errorMessage?: string;

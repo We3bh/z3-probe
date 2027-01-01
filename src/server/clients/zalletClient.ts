@@ -5,6 +5,13 @@ import {
   READ_ONLY_ZALLET_METHODS,
   type ZalletWalletStatus,
 } from "../../shared/contracts.ts";
+import {
+  cancelResponseBody,
+  MAX_RPC_RESPONSE_BYTES,
+  parseJsonRpcResponse,
+  sanitizeClientError,
+  summarizeHttpErrorBody,
+} from "./httpResponse.ts";
 
 export interface ZalletClientConfig {
   rpcUrl?: string;
@@ -27,8 +34,8 @@ interface ZalletGetWalletStatusResponse {
 export class ZalletHttpError extends Error {
   public readonly status: number;
 
-  constructor(status: number) {
-    super(`Zallet HTTP ${status}`);
+  constructor(status: number, detail?: string) {
+    super(detail ? `Zallet HTTP ${status}: ${detail}` : `Zallet HTTP ${status}`);
     this.name = "ZalletHttpError";
     this.status = status;
   }
@@ -42,17 +49,6 @@ export class ZalletRpcError extends Error {
     this.name = "ZalletRpcError";
     this.code = code;
   }
-}
-
-function sanitizeClientError(error: unknown): string {
-  const raw = error instanceof Error ? error.message : String(error);
-  return raw
-    .replace(/(https?:\/\/)([^:\s/@]+):([^@\s/]+)@/gi, "$1[REDACTED_CREDENTIALS]@")
-    .replace(
-      /(Authorization\s*[:=]\s*(?:Basic|Bearer)\s+)[A-Za-z0-9+/=._-]+/gi,
-      "$1[REDACTED_AUTH]",
-    )
-    .replace(/__cookie__:[A-Za-z0-9+/=_-]+/g, "__cookie__:[REDACTED_COOKIE]");
 }
 
 function buildRequestSignal(timeoutMs: number, externalSignal?: AbortSignal): AbortSignal {
@@ -159,9 +155,11 @@ export class ZalletRpcClient {
     if (response.status === 401 && this.cookiePath && !signal?.aborted) {
       try {
         authHeaders = await this.buildAuthHeader(true);
+        await cancelResponseBody(response);
         response = await this.executeRpcRequest(method, params, authHeaders, signal);
       } catch (retryError) {
         if (signal?.aborted || isAbortError(retryError)) {
+          await cancelResponseBody(response);
           throw retryError;
         }
         // Keep the 401 response so pollStatus() reports "degraded" (RPC reachable, auth required).
@@ -169,15 +167,26 @@ export class ZalletRpcClient {
     }
 
     if (!response.ok) {
-      throw new ZalletHttpError(response.status);
+      const detail = await summarizeHttpErrorBody(response, "Zallet RPC");
+      throw new ZalletHttpError(response.status, detail);
     }
 
-    const payload = (await response.json()) as {
-      result?: T;
-      error?: { code: number; message: string } | null;
-    };
-    if (payload.error) {
-      throw new ZalletRpcError(payload.error.code, payload.error.message);
+    const payload = await parseJsonRpcResponse<T>(
+      response,
+      MAX_RPC_RESPONSE_BYTES,
+      "Zallet RPC",
+      method,
+    );
+    if (payload.error !== undefined && payload.error !== null) {
+      if (typeof payload.error === "object" && !Array.isArray(payload.error)) {
+        const code = typeof payload.error.code === "number" ? payload.error.code : -32000;
+        const msg =
+          typeof payload.error.message === "string"
+            ? payload.error.message
+            : String(payload.error.message ?? "Unknown JSON-RPC error");
+        throw new ZalletRpcError(code, msg);
+      }
+      throw new Error(`Zallet RPC error for ${method}: ${String(payload.error)}`);
     }
     if (payload.result === undefined) {
       throw new Error("Zallet empty response");

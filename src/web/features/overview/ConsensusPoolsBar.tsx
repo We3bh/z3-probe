@@ -1,5 +1,7 @@
 import { Activity, AlertTriangle, Check } from "lucide-react";
 import type { ValuePoolSummary, Z3HealthSnapshot } from "../../../shared/contracts.ts";
+import { evaluateNodeEosStatus, formatEosSummary } from "../../../shared/eosSchedule.ts";
+import { normalizeHexIdentifier } from "../../../shared/migration/indexerParity.ts";
 
 export interface ConsensusPoolsBarProps {
   readonly snapshot: Z3HealthSnapshot | null;
@@ -11,7 +13,10 @@ const UPGRADES: Readonly<Record<string, string>> = {
   c8e71055: "NU6",
   "4dec4df0": "NU6.1",
   "37519621": "NU6.2",
+  "5437f330": "NU6.2",
   "37a5165b": "NU6.3",
+  "77190ad9": "NU7",
+  "42e13092": "NU8",
 };
 
 const DOTS: Readonly<Record<string, string>> = {
@@ -20,10 +25,10 @@ const DOTS: Readonly<Record<string, string>> = {
   orchard: "bg-emerald-400",
   ironwood: "bg-[#F4B728]",
   lockbox: "bg-[#F4B728]",
+  fdldf: "bg-amber-300",
 };
 
-export const normalizeConsensusBranchId = (raw?: string): string =>
-  raw ? raw.trim().replace(/^0x/i, "").toLowerCase() : "";
+export const normalizeConsensusBranchId = normalizeHexIdentifier;
 
 const fmtBranch = (n: string): string =>
   !n ? "—" : /^[0-9a-f]{8}$/.test(n) ? `0x${n}` : n.toUpperCase();
@@ -43,6 +48,8 @@ export function resolveConsensusUpgradeBadge(raw?: string): string {
 
 export function formatValuePoolName(poolId: string): string {
   const k = poolId.trim().toLowerCase();
+  if (k === "fdldf") return "FDLDF";
+  if (k === "nsm") return "NSM";
   return k ? `${k[0]!.toUpperCase()}${k.slice(1)}` : "Pool";
 }
 
@@ -68,6 +75,19 @@ export function ConsensusPoolsBar({ snapshot }: ConsensusPoolsBarProps) {
   const active = zb || zn;
   const both = zb.length > 0 && zn.length > 0;
   const pools = snapshot?.zebra.valuePools ?? [];
+  const eos = snapshot
+    ? evaluateNodeEosStatus({
+        subversion: snapshot.zebra.subversion,
+        chain: snapshot.zebra.chain,
+        tipHeight: snapshot.zebra.blocks,
+      })
+    : null;
+  const eosBadgeCls =
+    eos?.status === "halted"
+      ? "border-rose-500/40 bg-rose-500/15 text-rose-300"
+      : eos?.status === "warning"
+        ? "border-amber-500/40 bg-amber-500/15 text-amber-200"
+        : "border-zinc-700 bg-[#0C0C0F] text-zinc-300";
 
   return (
     <section
@@ -100,6 +120,11 @@ export function ConsensusPoolsBar({ snapshot }: ConsensusPoolsBarProps) {
         {zb && nb && nb !== zb && (
           <span className="rounded border border-amber-500/40 bg-amber-500/15 px-2 py-0.5 text-[11px] text-amber-200">
             Next Block: {fmtBranch(nb)} ({resolveConsensusUpgradeBadge(nb)})
+          </span>
+        )}
+        {eos && (
+          <span className={`rounded border px-2 py-0.5 text-[11px] tabular-nums ${eosBadgeCls}`}>
+            {formatEosSummary(eos)}
           </span>
         )}
       </div>

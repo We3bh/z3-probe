@@ -84,6 +84,8 @@ export const PARITY_COMPACT_TX_STREAMER_DESCRIPTOR: Parameters<typeof protoLoade
                             upgradeName: { type: "string", id: 16 },
                             upgradeHeight: { type: "uint64", id: 17 },
                             lightwalletProtocolVersion: { type: "string", id: 18 },
+                            pqTransparentSupport: { type: "bool", id: 19 },
+                            pqCompactSupport: { type: "bool", id: 20 },
                           },
                         },
                         CompactSaplingSpend: {
@@ -94,7 +96,7 @@ export const PARITY_COMPACT_TX_STREAMER_DESCRIPTOR: Parameters<typeof protoLoade
                         CompactSaplingOutput: {
                           fields: {
                             cmu: { type: "bytes", id: 1 },
-                            epk: { type: "bytes", id: 2 },
+                            ephemeralKey: { type: "bytes", id: 2 },
                             ciphertext: { type: "bytes", id: 3 },
                           },
                         },
@@ -106,25 +108,55 @@ export const PARITY_COMPACT_TX_STREAMER_DESCRIPTOR: Parameters<typeof protoLoade
                             ciphertext: { type: "bytes", id: 4 },
                           },
                         },
+                        CompactTxIn: {
+                          fields: {
+                            prevoutTxid: { type: "bytes", id: 1 },
+                            prevoutIndex: { type: "uint32", id: 2 },
+                          },
+                        },
+                        TxOut: {
+                          fields: {
+                            value: { type: "uint64", id: 1 },
+                            scriptPubKey: { type: "bytes", id: 2 },
+                          },
+                        },
+                        CompactPqTxOut: {
+                          fields: {
+                            value: { type: "uint64", id: 1 },
+                            format: { type: "uint32", id: 2 },
+                            scheme: { type: "uint32", id: 3 },
+                            commitment: { type: "bytes", id: 4 },
+                            index: { type: "uint32", id: 5 },
+                          },
+                        },
                         CompactTx: {
                           fields: {
                             index: { type: "uint64", id: 1 },
-                            hash: { type: "bytes", id: 2 },
+                            txid: { type: "bytes", id: 2 },
                             fee: { type: "uint32", id: 3 },
                             spends: { rule: "repeated", type: "CompactSaplingSpend", id: 4 },
                             outputs: { rule: "repeated", type: "CompactSaplingOutput", id: 5 },
                             actions: { rule: "repeated", type: "CompactOrchardAction", id: 6 },
+                            vin: { rule: "repeated", type: "CompactTxIn", id: 7 },
+                            vout: { rule: "repeated", type: "TxOut", id: 8 },
+                            ironwoodActions: {
+                              rule: "repeated",
+                              type: "CompactOrchardAction",
+                              id: 9,
+                            },
+                            pqVin: { rule: "repeated", type: "CompactTxIn", id: 10 },
+                            pqVout: { rule: "repeated", type: "CompactPqTxOut", id: 11 },
                           },
                         },
                         ChainMetadata: {
                           fields: {
                             saplingCommitmentTreeSize: { type: "uint32", id: 1 },
                             orchardCommitmentTreeSize: { type: "uint32", id: 2 },
+                            ironwoodCommitmentTreeSize: { type: "uint32", id: 3 },
                           },
                         },
                         CompactBlock: {
                           fields: {
-                            protoVersion: { type: "uint32", id: 1 },
                             height: { type: "uint64", id: 2 },
                             hash: { type: "bytes", id: 3 },
                             prevHash: { type: "bytes", id: 4 },
@@ -142,6 +174,7 @@ export const PARITY_COMPACT_TX_STREAMER_DESCRIPTOR: Parameters<typeof protoLoade
                             time: { type: "uint32", id: 4 },
                             saplingTree: { type: "string", id: 5 },
                             orchardTree: { type: "string", id: 6 },
+                            ironwoodTree: { type: "string", id: 7 },
                           },
                         },
                         CompactTxStreamer: {
@@ -186,28 +219,29 @@ export const PARITY_COMPACT_TX_STREAMER_DESCRIPTOR: Parameters<typeof protoLoade
   },
 };
 
-const EFFECTIVE_READ_ONLY_ZAINO_METHODS: readonly AllowedZainoParityMethod[] = (
-  READ_ONLY_ZAINO_METHODS as readonly string[]
-).includes("GetTreeState")
-  ? (READ_ONLY_ZAINO_METHODS as unknown as readonly AllowedZainoParityMethod[])
-  : READ_ONLY_ZAINO_PARITY_METHODS;
-
 export function assertReadOnlyParityMethod(
   method: string,
 ): asserts method is AllowedZainoParityMethod {
-  assertReadOnlyMethod(method, EFFECTIVE_READ_ONLY_ZAINO_METHODS, "Zaino");
+  assertReadOnlyMethod(method, READ_ONLY_ZAINO_METHODS, "Zaino");
 }
 
 export function sanitizeParityGrpcError(error: unknown): string {
   const raw = error instanceof Error ? error.message : String(error);
   return raw
+    .replace(/[\r\n\t]+/g, " ")
     .replace(/(https?:\/\/)([^:\s/@]+):([^@\s/]+)@/gi, "$1[REDACTED_CREDENTIALS]@")
     .replace(
       /(Authorization\s*[:=]\s*(?:Basic|Bearer)\s+)[A-Za-z0-9+/=._-]+/gi,
       "$1[REDACTED_AUTH]",
     )
+    .replace(/\b(Basic|Bearer)\s+[A-Za-z0-9+/=._-]{8,}/gi, "$1 [REDACTED_AUTH]")
     .replace(/__cookie__:[A-Za-z0-9+/=_-]+/g, "__cookie__:[REDACTED_COOKIE]")
-    .replace(/((?:rpcpassword|password)\s*[:=]\s*)[^\s,;]+/gi, "$1[REDACTED_SECRET]");
+    .replace(/AGE-SECRET-KEY-1[A-Za-z0-9]+/gi, "[REDACTED_AGE_KEY]")
+    .replace(
+      /\b(rpcpassword|password|pwhash|secret|token)(["']?\s*[:=]\s*["']?)[^\s,;'"&]+/gi,
+      "$1$2[REDACTED_SECRET]",
+    )
+    .trim();
 }
 
 type ParityServiceClient = InstanceType<grpc.ServiceClientConstructor>;
@@ -364,6 +398,9 @@ async function probeInitialTip(
     const upgradeName = String(rawInfo.upgradeName ?? "").trim();
     const upgradeHeight = toFiniteNonNegativeInt(rawInfo.upgradeHeight, 0);
     const lightwalletProtocolVersion = String(rawInfo.lightwalletProtocolVersion ?? "").trim();
+    const zcashdSubversion = String(rawInfo.zcashdSubversion ?? "").trim();
+    const pqTransparentSupport = Boolean(rawInfo.pqTransparentSupport);
+    const pqCompactSupport = Boolean(rawInfo.pqCompactSupport);
     const connectivity = blockHeight === 0 && estimatedHeight > 0 ? "syncing" : "online";
 
     const lightdInfo: IndexerLightdInfoSnapshot = {
@@ -378,6 +415,9 @@ async function probeInitialTip(
       ...(upgradeName ? { upgradeName } : {}),
       ...(upgradeHeight > 0 ? { upgradeHeight } : {}),
       ...(lightwalletProtocolVersion ? { lightwalletProtocolVersion } : {}),
+      ...(zcashdSubversion ? { zcashdSubversion } : {}),
+      ...(pqTransparentSupport ? { pqTransparentSupport } : {}),
+      ...(pqCompactSupport ? { pqCompactSupport } : {}),
     };
 
     return {
@@ -471,16 +511,56 @@ async function probeReferenceHeightDetails(
         : [];
       let saplingOutputs = 0;
       let orchardActions = 0;
+      let ironwoodActions = 0;
+      let pqVinCount = 0;
+      let pqVoutCount = 0;
+      let shieldedTxCount = 0;
+      let transparentOnlyTxCount = 0;
       for (const tx of vtx) {
-        if (Array.isArray(tx.outputs)) saplingOutputs += tx.outputs.length;
-        if (Array.isArray(tx.actions)) orchardActions += tx.actions.length;
+        const sp = Array.isArray(tx.spends) ? tx.spends.length : 0;
+        const out = Array.isArray(tx.outputs) ? tx.outputs.length : 0;
+        const orc = Array.isArray(tx.actions) ? tx.actions.length : 0;
+        const irw = Array.isArray(tx.ironwoodActions) ? tx.ironwoodActions.length : 0;
+        const pqIn = Array.isArray(tx.pqVin) ? tx.pqVin.length : 0;
+        const pqOut = Array.isArray(tx.pqVout) ? tx.pqVout.length : 0;
+        saplingOutputs += out;
+        orchardActions += orc;
+        ironwoodActions += irw;
+        pqVinCount += pqIn;
+        pqVoutCount += pqOut;
+        if (sp + out + orc + irw > 0) {
+          shieldedTxCount += 1;
+        } else {
+          transparentOnlyTxCount += 1;
+        }
       }
+      const rawMeta =
+        rawBlock.chainMetadata && typeof rawBlock.chainMetadata === "object"
+          ? (rawBlock.chainMetadata as Record<string, unknown>)
+          : undefined;
+      const saplingTreeSize = rawMeta
+        ? toFiniteNonNegativeInt(rawMeta.saplingCommitmentTreeSize, 0)
+        : 0;
+      const orchardTreeSize = rawMeta
+        ? toFiniteNonNegativeInt(rawMeta.orchardCommitmentTreeSize, 0)
+        : 0;
+      const ironwoodTreeSize = rawMeta
+        ? toFiniteNonNegativeInt(rawMeta.ironwoodCommitmentTreeSize, 0)
+        : 0;
+
       compactBlock = {
         height: toFiniteNonNegativeInt(rawBlock.height, referenceHeight),
         hashHex: bytesToHex(rawBlock.hash),
         txCount: vtx.length,
         saplingOutputs,
         orchardActions,
+        ...(ironwoodActions > 0 || ironwoodTreeSize > 0 ? { ironwoodActions } : {}),
+        shieldedTxCount,
+        transparentOnlyTxCount,
+        ...(pqVinCount > 0 || pqVoutCount > 0 ? { pqVinCount, pqVoutCount } : {}),
+        ...(saplingTreeSize > 0 ? { saplingTreeSize } : {}),
+        ...(orchardTreeSize > 0 ? { orchardTreeSize } : {}),
+        ...(ironwoodTreeSize > 0 ? { ironwoodTreeSize } : {}),
       };
     } else {
       detailErrors.push(
@@ -490,6 +570,7 @@ async function probeReferenceHeightDetails(
 
     if (treeOutcome.ok) {
       const rawTree = treeOutcome.res;
+      const ironwoodTreeRoot = String(rawTree.ironwoodTree ?? "");
       treeState = {
         network: String(rawTree.network ?? ""),
         height: toFiniteNonNegativeInt(rawTree.height, referenceHeight),
@@ -497,6 +578,7 @@ async function probeReferenceHeightDetails(
         time: toFiniteNonNegativeInt(rawTree.time, 0),
         saplingTreeRoot: String(rawTree.saplingTree ?? ""),
         orchardTreeRoot: String(rawTree.orchardTree ?? ""),
+        ...(ironwoodTreeRoot ? { ironwoodTreeRoot } : {}),
       };
     } else {
       detailErrors.push(

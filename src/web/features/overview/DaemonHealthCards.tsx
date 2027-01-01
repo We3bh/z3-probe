@@ -1,6 +1,7 @@
 import { Activity, Lock } from "lucide-react";
 import type { ReactNode } from "react";
 import type { DaemonConnectivity, Z3HealthSnapshot } from "../../../shared/contracts.ts";
+import { detectIndexerClient, detectValidatorClient } from "../../../shared/eosSchedule.ts";
 import { fmtNum } from "../../lib/fileDrop.ts";
 import type { ColumnarHistoryView } from "../../lib/telemetryAdapter.ts";
 import { ConnectivityPill, CopyBtn } from "../../ui/Badge.tsx";
@@ -23,11 +24,12 @@ const ZALLET_PROBE_CMD = rpcCurl("http://127.0.0.1:28232", "getwalletstatus");
 const formatLagLabel = (lag: number) =>
   lag === 0 ? "Synced with tip (0 lag)" : `-${fmtNum(lag)} blocks behind Zebra`;
 
-const probeBtn = (label: string, text: string) => (
+const probeBtn = (label: string, text: string, ariaLabel: string) => (
   <CopyBtn
     label={label}
     text={text}
     title={text}
+    ariaLabel={ariaLabel}
     className="inline-flex items-center gap-1 rounded border border-zinc-800 bg-[#0C0C0F] px-2 py-0.5 font-mono text-[10px] text-zinc-300 transition-colors hover:border-[#F4B728]/50 hover:text-[#F4B728]"
     checkCls="h-2.5 w-2.5 text-emerald-400"
     copyCls="h-2.5 w-2.5"
@@ -89,6 +91,10 @@ export function DaemonHealthCards({
   const z = snapshot?.zebra;
   const i = snapshot?.zaino;
   const w = snapshot?.zallet;
+  const validatorKind = z?.clientKind ?? detectValidatorClient(z?.subversion).kind;
+  const validatorTitle = validatorKind === "zakura" ? "Zakura Validator" : "Zebra Validator";
+  const indexerKind = detectIndexerClient(i?.vendor);
+  const indexerTitle = indexerKind === "ztreamer" ? "Ztreamer Indexer" : "Zaino Indexer";
   const syncPct = z
     ? Math.min(100, Math.max(0, Math.round((z.verificationProgress || 0) * 10000) / 100))
     : 0;
@@ -102,7 +108,7 @@ export function DaemonHealthCards({
       {renderCard(
         "inline-flex h-8 w-8 items-center justify-center rounded-lg border border-[#F4B728]/30 bg-[#F4B728]/10 text-[#F4B728]",
         <Activity className="h-4 w-4" />,
-        "Zebra Validator",
+        validatorTitle,
         "JSON-RPC :8232/:18232 · Metrics :9999",
         z?.connectivity ?? "offline",
         [
@@ -163,12 +169,13 @@ export function DaemonHealthCards({
                 ? `:8080 healthy=${z.healthy ? "ok" : "no"} · ready=${z.ready ? "ok" : "no"}`
                 : "Allowlist: getblockchaininfo · getnetworkinfo"}
             </span>
-            {probeBtn("Copy curl", ZEBRA_PROBE_CMD)}
+            {probeBtn("Copy curl", ZEBRA_PROBE_CMD, "Copy Zebra getblockchaininfo curl command")}
           </div>
           <button
             type="button"
             onClick={onTogglePrometheus}
             aria-expanded={prometheusOpen}
+            aria-controls="prometheus-metrics-drawer"
             className={`inline-flex w-full items-center justify-between rounded-lg border px-2.5 py-1.5 text-left font-mono text-[11px] transition-colors ${prometheusOpen ? "border-[#F4B728]/50 bg-[#F4B728]/15 text-[#F4B728]" : "border-zinc-800 bg-[#0C0C0F] text-zinc-300 hover:border-[#F4B728]/40 hover:text-zinc-100"}`}
           >
             <span className="inline-flex items-center gap-1.5">
@@ -185,8 +192,10 @@ export function DaemonHealthCards({
       {renderCard(
         "inline-flex h-8 w-8 items-center justify-center rounded-lg border border-sky-500/30 bg-sky-500/10 text-sky-400",
         <Activity className="h-4 w-4" />,
-        "Zaino Indexer",
-        "ZIP-307 gRPC :8137 · JSON-RPC :8237",
+        indexerTitle,
+        indexerKind === "ztreamer"
+          ? "ZIP-307 gRPC :9067 · Compact Indexer"
+          : "ZIP-307 gRPC :8137 · JSON-RPC :8237",
         i?.connectivity ?? "offline",
         [
           [
@@ -231,7 +240,7 @@ export function DaemonHealthCards({
               <Activity className="h-3.5 w-3.5 text-sky-400" />
               CompactTxStreamer
             </span>
-            {probeBtn("Copy grpcurl", ZAINO_PROBE_CMD)}
+            {probeBtn("Copy grpcurl", ZAINO_PROBE_CMD, "Copy Zaino GetLightdInfo grpcurl command")}
           </div>
           <div className="text-zinc-400">
             {i?.rpcReachable !== undefined
@@ -306,7 +315,7 @@ export function DaemonHealthCards({
               <Lock className="h-3.5 w-3.5" />
               No keys or balances queried
             </span>
-            {probeBtn("Copy curl", ZALLET_PROBE_CMD)}
+            {probeBtn("Copy curl", ZALLET_PROBE_CMD, "Copy Zallet getwalletstatus curl command")}
           </div>
           <div className="flex items-center justify-between text-zinc-500">
             <span>Read-only allowlist: getwalletstatus</span>

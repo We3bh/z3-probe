@@ -5,6 +5,7 @@ import path from "node:path";
 import * as grpc from "@grpc/grpc-js";
 import * as protoLoader from "@grpc/proto-loader";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { sanitizeClientError, summarizeHttpErrorBody } from "../src/server/clients/httpResponse.ts";
 import {
   COMPACT_TX_STREAMER_DESCRIPTOR,
   DEFAULT_ZAINO_GRPC_TARGET,
@@ -126,9 +127,20 @@ function startMockZainoGrpcServer(handlers: {
         target: `127.0.0.1:${port}`,
         close: () =>
           new Promise<void>((resClose) => {
+            let done = false;
+            const finish = (): void => {
+              if (done) return;
+              done = true;
+              clearTimeout(timer);
+              resClose();
+            };
+            const timer = setTimeout(() => {
+              server.forceShutdown();
+              finish();
+            }, 150);
             server.tryShutdown((shutdownErr) => {
               if (shutdownErr) server.forceShutdown();
-              resClose();
+              finish();
             });
           }),
       });
@@ -961,6 +973,153 @@ describe("ZainoGrpcClient & ZalletRpcClient", () => {
       await zalletMock.close();
     }
   });
+
+  it("bounds oversized RPC and /metrics payloads, handles HTML/non-JSON and null/array JSON-RPC cleanly, and wires TLS in ZainoGrpcClient", async () => {
+    // 1. Oversized Content-Length and streaming body rejection across Zebra, Zaino RPC, and Zallet
+    const zebraOversizedHeaders = new ZebraRpcClient({ rpcUrl: "http://127.0.0.1:18232" });
+    const zainoOversized = new ZainoGrpcClient({
+      grpcTarget: "127.0.0.1:8137",
+      rpcUrl: "http://127.0.0.1:18233",
+    });
+    const zalletOversized = new ZalletRpcClient({ rpcUrl: "http://127.0.0.1:18234" });
+
+    let streamCancelled = false;
+    const makeOversizedStream = () =>
+      new ReadableStream<Uint8Array>({
+        pull(controller) {
+          controller.enqueue(new Uint8Array(1024 * 1024));
+        },
+        cancel() {
+          streamCancelled = true;
+        },
+      });
+
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+    try {
+      fetchSpy.mockResolvedValueOnce(
+        new Response("{}", {
+          status: 200,
+          headers: {
+            "Content-Length": String(5 * 1024 * 1024),
+            "Content-Type": "application/json",
+          },
+        }),
+      );
+      await expect(zebraOversizedHeaders.callReadOnly("getblockchaininfo")).rejects.toThrow(
+        "byte limit",
+      );
+
+      streamCancelled = false;
+      fetchSpy.mockResolvedValueOnce(
+        new Response(makeOversizedStream(), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      );
+      await expect(zainoOversized.callReadOnlyRpc("getblockchaininfo")).rejects.toThrow(
+        "byte limit",
+      );
+      expect(streamCancelled).toBe(true);
+
+      fetchSpy.mockResolvedValueOnce(
+        new Response("{}", {
+          status: 200,
+          headers: {
+            "Content-Length": String(5 * 1024 * 1024),
+            "Content-Type": "application/json",
+          },
+        }),
+      );
+      await expect(zalletOversized.callReadOnly("getwalletstatus")).rejects.toThrow("byte limit");
+
+      // 2. Oversized /metrics Prometheus payload safely returns {} without crashing pollStatus
+      const zebraMetricsClient = new ZebraRpcClient({
+        rpcUrl: "http://127.0.0.1:18232",
+        metricsUrl: "http://127.0.0.1:19999/metrics",
+      });
+      fetchSpy.mockResolvedValueOnce(
+        new Response("# HELP huge\nzebra_blocks 1\n", {
+          status: 200,
+          headers: { "Content-Length": String(3 * 1024 * 1024) },
+        }),
+      );
+      await expect(zebraMetricsClient.scrapePrometheusMetrics()).resolves.toEqual({});
+
+      // 3. HTTP 502 HTML error page -> clean non-JSON HTML summary without raw markup
+      fetchSpy.mockResolvedValueOnce(
+        new Response("<html><head><title>502 Bad Gateway</title></head><body>nginx</body></html>", {
+          status: 502,
+          headers: { "Content-Type": "text/html; charset=utf-8" },
+        }),
+      );
+      await expect(zebraOversizedHeaders.callReadOnly("getblockchaininfo")).rejects.toThrow(
+        "Zebra HTTP 502: non-JSON HTML response (502 Bad Gateway)",
+      );
+
+      // 4. HTTP 200 returning HTML/non-JSON -> clean error without raw HTML or SyntaxError
+      fetchSpy.mockResolvedValueOnce(
+        new Response("<!DOCTYPE html><html><body>Login Portal</body></html>", {
+          status: 200,
+          headers: { "Content-Type": "text/html" },
+        }),
+      );
+      await expect(zalletOversized.callReadOnly("getwalletstatus")).rejects.toThrow(
+        "non-JSON HTML response",
+      );
+
+      // 5. HTTP 200 returning JSON null or JSON array -> clean invalid JSON-RPC object error
+      fetchSpy.mockResolvedValueOnce(
+        new Response("null", { status: 200, headers: { "Content-Type": "application/json" } }),
+      );
+      await expect(zebraOversizedHeaders.callReadOnly("getblockchaininfo")).rejects.toThrow(
+        "invalid JSON-RPC object",
+      );
+
+      fetchSpy.mockResolvedValueOnce(
+        new Response("[1,2,3]", { status: 200, headers: { "Content-Type": "application/json" } }),
+      );
+      await expect(zainoOversized.callReadOnlyRpc("getblockchaininfo")).rejects.toThrow(
+        "invalid JSON-RPC object",
+      );
+    } finally {
+      fetchSpy.mockRestore();
+    }
+
+    // 6. ZainoGrpcClient({ useTls: true }) fails TLS handshake against an insecure server (while useTls: false succeeds)
+    const zainoFixture = await loadJsonFixture<{
+      grpc: {
+        GetLightdInfo: Record<string, unknown>;
+        GetLatestBlock: Record<string, unknown>;
+      };
+    }>("z3-zaino-grpc.json");
+    const insecureGrpcSrv = await startMockZainoGrpcServer({
+      GetLightdInfo: (_call, cb) => cb(null, zainoFixture.grpc.GetLightdInfo),
+      GetLatestBlock: (_call, cb) => cb(null, zainoFixture.grpc.GetLatestBlock),
+    });
+
+    const plainClient = new ZainoGrpcClient({
+      grpcTarget: insecureGrpcSrv.target,
+      useTls: false,
+      timeoutMs: 1000,
+    });
+    const tlsClient = new ZainoGrpcClient({
+      grpcTarget: insecureGrpcSrv.target,
+      useTls: true,
+      timeoutMs: 1000,
+    });
+    try {
+      const plainRes = await plainClient.pollStatus();
+      expect(plainRes.connectivity).toBe("online");
+
+      const tlsRes = await tlsClient.pollStatus();
+      expect(tlsRes.connectivity).toBe("offline");
+      expect(tlsRes.errorMessage).toBeTruthy();
+    } finally {
+      plainClient.close();
+      tlsClient.close();
+      await insecureGrpcSrv.close();
+    }
+  });
 });
 
 describe("RingBufferStore & Serialized Z3Poller", () => {
@@ -1357,4 +1516,31 @@ describe("RingBufferStore & Serialized Z3Poller", () => {
       expect(store.latest()).toBeNull();
     },
   );
+
+  it("scrubs newlines, AGE keys, quoted/unquoted secrets, and standalone Bearer tokens in sanitizeClientError and summarizeHttpErrorBody", async () => {
+    const raw =
+      'line1\nline2\tAGE-SECRET-KEY-1QQQQQQQQQQQQQQ rpcpassword=rpcPass1 secret=sec2 token=tok3 Bearer standAloneTok456 {"password": "quotedPass5"}';
+    const scrubbed = sanitizeClientError(new Error(raw));
+    expect(scrubbed).not.toMatch(/[\r\n\t]/);
+    for (const leaked of [
+      "QQQQQQQQ",
+      "rpcPass1",
+      "sec2",
+      "tok3",
+      "standAloneTok456",
+      "quotedPass5",
+    ]) {
+      expect(scrubbed).not.toContain(leaked);
+    }
+
+    const errResp = new Response(JSON.stringify({ error: { code: -32000, message: raw } }), {
+      status: 500,
+      headers: { "Content-Type": "application/json" },
+    });
+    const summary = await summarizeHttpErrorBody(errResp, "Zebra");
+    expect(summary).toContain("RPC -32000:");
+    expect(summary).not.toMatch(/[\r\n\t]/);
+    expect(summary).not.toContain("rpcPass1");
+    expect(summary).not.toContain("QQQQQQQQ");
+  });
 });

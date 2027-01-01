@@ -229,12 +229,12 @@ async function startMockZip307Server(
       const reqHeight = Number(call.request.height ?? blockHeight);
       const shieldedTx = {
         index: 1,
-        hash: Buffer.alloc(32, 0x11),
+        txid: Buffer.alloc(32, 0x11),
         fee: 10_000,
         spends: [],
         outputs: Array.from({ length: saplingOutCount }, (_, idx) => ({
           cmu: Buffer.alloc(32, idx + 1),
-          epk: Buffer.alloc(32, idx + 2),
+          ephemeralKey: Buffer.alloc(32, idx + 2),
           ciphertext: Buffer.alloc(52, idx + 3),
         })),
         actions: Array.from({ length: orchardActCount }, (_, idx) => ({
@@ -250,7 +250,7 @@ async function startMockZip307Server(
           : [
               {
                 index: 0,
-                hash: Buffer.alloc(32, 0xaa),
+                txid: Buffer.alloc(32, 0xaa),
                 fee: 0,
                 spends: [],
                 outputs: [],
@@ -259,7 +259,6 @@ async function startMockZip307Server(
               shieldedTx,
             ];
       cb(null, {
-        protoVersion: 4,
         height: reqHeight,
         hash: Buffer.from(blockHashHex, "hex"),
         vtx,
@@ -612,6 +611,12 @@ services:
       expect(composeRes.warnings.some((w) => w.includes("--darkside-very-insecure"))).toBe(true);
       expect(composeRes.warnings.some((w) => w.includes("--no-tls-very-insecure"))).toBe(true);
       expect(composeRes.warnings.some((w) => w.includes("--redownload"))).toBe(true);
+
+      const emptyLogLevelRes = migrateLightwalletdToZainoToml('lightwalletd --log-level ""');
+      expect(emptyLogLevelRes.zainoToml).toContain("RUST_LOG=error");
+      expect(migrateLightwalletdToZainoToml("lightwalletd --log-level=").zainoToml).toContain(
+        "RUST_LOG=error",
+      );
     });
 
     it("property: deterministic and valid nested TOML table structure across 120 generated flag combinations", () => {
@@ -1039,14 +1044,114 @@ services:
         buildHealthTick({ zebraConnectivity: "offline" }),
       );
       expect(httpFailRes.deliveryFailed).toBe(true);
+      expect(httpFailRes.deliveryError).toContain("HTTP 503");
 
       await mockAm.close();
       closed = true;
       const netFailRes = await dispatcher.evaluate(
-        buildHealthTick({ zebraConnectivity: "online" }),
+        buildHealthTick({ zebraConnectivity: "offline" }),
       );
       expect(netFailRes.deliveryFailed).toBe(true);
-      expect(dispatcher.getStats().failedDeliveries).toBe(2);
+      expect(netFailRes.deliveryError).toBeTruthy();
+
+      const stats = dispatcher.getStats();
+      expect(stats.failedDeliveries).toBe(2);
+      expect(stats.lastDeliveryError).toBe(netFailRes.deliveryError);
+      expect(stats.lastDeliveryErrorAtMs).toBe(clockMs);
+    });
+
+    it("logs sanitized delivery errors via logWarning/onDeliveryError and keeps attach(poller) resilient on webhook failure", async () => {
+      const warnings: string[] = [];
+      const failures: Array<{ errorMessage: string; statusCode?: number; endpointUrl: string }> =
+        [];
+      let clockMs = 1_766_960_200_000;
+
+      const dispatcher = new AlertDispatcher({
+        alertmanagerUrl: "http://alertuser:superSecretHookPass@127.0.0.1:9093",
+        nowFn: () => clockMs,
+        fetchImpl: (async () =>
+          new Response("gateway error for http://u:secretToken@am:9093", {
+            status: 502,
+          })) as typeof fetch,
+        logWarning: (msg) => {
+          warnings.push(msg);
+        },
+        onDeliveryError: (failure) => {
+          failures.push(failure);
+        },
+      });
+
+      const fakePoller = new EventEmitter();
+      const detach = dispatcher.attach(fakePoller);
+      fakePoller.emit("snapshot", buildHealthTick({ indexerLagBlocks: 25 }));
+      await new Promise((r) => setTimeout(r, 25));
+
+      expect(warnings).toHaveLength(1);
+      expect(warnings[0]).toContain("HTTP 502");
+      expect(warnings[0]).not.toContain("superSecretHookPass");
+      expect(warnings[0]).not.toContain("secretToken");
+
+      expect(failures).toHaveLength(1);
+      expect(failures[0]?.statusCode).toBe(502);
+      expect(failures[0]?.errorMessage).toContain("HTTP 502");
+      expect(failures[0]?.endpointUrl).not.toContain("superSecretHookPass");
+
+      clockMs += 1000;
+      expect(dispatcher.getStats().failedDeliveries).toBe(1);
+      expect(dispatcher.getStats().lastDeliveryError).toContain("HTTP 502");
+      detach();
+    });
+
+    it("retries firing, escalation, and resolved AlertManager notifications after HTTP 503 delivery failures", async () => {
+      let now = 1_767_100_000_000;
+      let nextStatus = 503;
+      const batches: AlertmanagerV2Alert[][] = [];
+      const dispatcher = new AlertDispatcher({
+        alertmanagerUrl: "http://127.0.0.1:9093",
+        cooldownMs: 60_000,
+        nowFn: () => now,
+        logWarning: () => {},
+        fetchImpl: (async (_url, init) => {
+          if (nextStatus === 200) {
+            batches.push(JSON.parse(String(init?.body ?? "[]")) as AlertmanagerV2Alert[]);
+          }
+          return new Response(nextStatus === 200 ? "ok" : "err", { status: nextStatus });
+        }) as typeof fetch,
+      });
+
+      const fireFail = await dispatcher.evaluate(
+        buildHealthTick({ timestampMs: now, indexerLagBlocks: 25 }),
+      );
+      expect(fireFail.deliveryFailed).toBe(true);
+      expect(dispatcher.getStats().activeAlertKeys).toEqual([]);
+
+      // Next tick within cooldown retries firing when AlertManager recovers
+      now += 5_000;
+      nextStatus = 200;
+      const fireRetry = await dispatcher.evaluate(
+        buildHealthTick({ timestampMs: now, indexerLagBlocks: 25 }),
+      );
+      expect(fireRetry.deliveryFailed).toBe(false);
+      expect(fireRetry.dispatched).toBe(1);
+      expect(fireRetry.suppressed).toBe(0);
+      expect(batches).toHaveLength(1);
+
+      // Failed resolution does not drop endsAt; next tick retries resolved notification
+      now += 5_000;
+      nextStatus = 503;
+      const resolveFail = await dispatcher.evaluate(
+        buildHealthTick({ timestampMs: now, indexerLagBlocks: 0 }),
+      );
+      expect(resolveFail.deliveryFailed).toBe(true);
+
+      now += 5_000;
+      nextStatus = 200;
+      const resolveRetry = await dispatcher.evaluate(
+        buildHealthTick({ timestampMs: now, indexerLagBlocks: 0 }),
+      );
+      expect(resolveRetry.deliveryFailed).toBe(false);
+      expect(resolveRetry.resolved).toBe(1);
+      expect(batches[1]?.[0]?.endsAt).toBeDefined();
     });
   });
 
@@ -1379,6 +1484,58 @@ services:
         stderr: () => {},
       });
       expect(badHeightCode).toBe(2);
+
+      let writeErr = "";
+      const writeFailCode = await runCli(
+        [
+          "compare-indexer",
+          "--legacy",
+          legacySrv.target,
+          "--zaino",
+          zainoReadySrv.target,
+          "--format",
+          "json",
+          "-o",
+          "/nonexistent/z3-missing-dir/parity.json",
+        ],
+        {
+          stdout: () => {},
+          stderr: (t) => {
+            writeErr += t;
+          },
+        },
+      );
+      expect(writeFailCode).toBe(2);
+      expect(writeErr).toBeTruthy();
+    });
+
+    it("flags Orchard-only treeSize divergence in block.tree_sizes when saplingTreeSize and ironwoodTreeSize are 0", () => {
+      const { legacy: legacySample, target: targetSample } =
+        buildSampleIndexerSnapshots("synced_ready");
+      const legacyOrchard: IndexerProbeSnapshot = {
+        ...legacySample,
+        compactBlock: {
+          ...legacySample.compactBlock!,
+          saplingTreeSize: 0,
+          orchardTreeSize: 10,
+          ironwoodTreeSize: 0,
+        },
+      };
+      const targetOrchard: IndexerProbeSnapshot = {
+        ...targetSample,
+        compactBlock: {
+          ...targetSample.compactBlock!,
+          saplingTreeSize: 0,
+          orchardTreeSize: 99,
+          ironwoodTreeSize: 0,
+        },
+      };
+      const report = compareIndexerSnapshots(legacyOrchard, targetOrchard);
+      expect(report.verdict).toBe("diverged");
+      const treeSizesCheck = report.checks.find((c) => c.id === "block.tree_sizes");
+      expect(treeSizesCheck?.status).toBe("fail");
+      expect(treeSizesCheck?.legacyValue).toBe("0/10/0");
+      expect(treeSizesCheck?.targetValue).toBe("0/99/0");
     });
   });
 });
