@@ -6,7 +6,7 @@ import { STRICT_CSP_HEADER } from "../../shared/contracts.ts";
  * to every HTTP response (API, SSE, static SPA, 4xx, and 5xx).
  */
 export function applySecurityHeaders(c: Context): void {
-  const isApi = c.req.path.startsWith("/api/");
+  const isApi = c.req.path === "/api" || c.req.path.startsWith("/api/");
   const apply = (headers: Headers): void => {
     headers.set("Content-Security-Policy", STRICT_CSP_HEADER);
     headers.set("X-Content-Type-Options", "nosniff");

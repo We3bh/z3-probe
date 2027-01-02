@@ -66,14 +66,25 @@ export const ActionBtn = ({
   onClick,
   cls,
   disabled,
+  pressed,
+  ariaLabel,
   children,
 }: {
   readonly onClick: () => void;
   readonly cls: string;
   readonly disabled?: boolean;
+  readonly pressed?: boolean;
+  readonly ariaLabel?: string;
   readonly children: ReactNode;
 }) => (
-  <button type="button" onClick={onClick} disabled={disabled} className={cls}>
+  <button
+    type="button"
+    onClick={onClick}
+    disabled={disabled}
+    aria-pressed={pressed}
+    aria-label={ariaLabel}
+    className={cls}
+  >
     {children}
   </button>
 );

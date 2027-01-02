@@ -63,7 +63,8 @@ export function startCockpitServer(options?: {
 
   const zaino = new ZainoGrpcClient({
     grpcTarget: process.env.ZAINO_GRPC_TARGET ?? "127.0.0.1:8137",
-    rpcUrl: process.env.ZAINO_RPC_URL || process.env.ZAINO_JSON_RPC_URL || "",
+    rpcUrl: process.env.ZAINO_RPC_URL?.trim() || process.env.ZAINO_JSON_RPC_URL?.trim() || "",
+    useTls: process.env.ZAINO_USE_TLS === "true",
   });
 
   const zallet = new ZalletRpcClient({

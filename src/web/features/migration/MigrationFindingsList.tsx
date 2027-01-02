@@ -43,7 +43,7 @@ export function MigrationDistributionBar({
           Disposition Breakdown ({report.totalFindings} detected calls)
         </span>
         <span className="font-mono text-[11px] text-zinc-400">
-          Click any segment pill to filter findings · Click L# to highlight line in editor
+          Click pill to filter · Click L# to jump
         </span>
       </div>
 
@@ -67,9 +67,10 @@ export function MigrationDistributionBar({
         )}
       </div>
 
-      <div className="mt-3 flex flex-wrap gap-2">
+      <fieldset aria-label="Filter findings by disposition" className="mt-3 flex flex-wrap gap-2">
         <button
           type="button"
+          aria-pressed={statusFilter === "all"}
           onClick={() => onSelectStatusFilter("all")}
           className={`rounded-md border px-2.5 py-1 font-mono text-xs transition-colors ${statusFilter === "all" ? "border-[#F4B728] bg-[#F4B728]/15 text-[#F4B728]" : "border-zinc-800 bg-zinc-900 text-zinc-400 hover:text-zinc-200"}`}
         >
@@ -83,6 +84,7 @@ export function MigrationDistributionBar({
             <button
               key={st}
               type="button"
+              aria-pressed={active}
               onClick={() => onSelectStatusFilter(active ? "all" : st)}
               className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 font-mono text-xs transition-colors ${active ? pillCls : "border-zinc-800 bg-[#0C0C0F] text-zinc-300 hover:border-zinc-700"}`}
             >
@@ -92,7 +94,7 @@ export function MigrationDistributionBar({
             </button>
           );
         })}
-      </div>
+      </fieldset>
     </section>
   );
 }
@@ -109,7 +111,7 @@ export function MigrationFindingsList({
     >
       {filteredFindings.length === 0 ? (
         <div className="p-10 text-center font-mono text-xs text-zinc-500">
-          No migration findings match the active filter criteria.
+          No matching findings.
         </div>
       ) : (
         <div className="divide-y divide-[#23232B]">

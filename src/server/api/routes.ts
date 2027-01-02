@@ -1,11 +1,7 @@
-import { Hono } from "hono";
+import { type Context, Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
-import type {
-  HistoryWindow,
-  RpcMigrationRule,
-  SanitizedSupportBundle,
-} from "../../shared/contracts.ts";
-import { BundleSanitizer } from "../bundle/bundleSanitizer.ts";
+import type { HistoryWindow, RpcMigrationRule } from "../../shared/contracts.ts";
+import type { BundleSanitizer } from "../bundle/bundleSanitizer.ts";
 import type { MigrationAnalyzer } from "../migration/migrationAnalyzer.ts";
 import { RPC_MIGRATION_CATALOG } from "../migration/rpcCatalog.ts";
 import type { Z3Poller } from "../poller/z3Poller.ts";
@@ -82,7 +78,10 @@ export function createCockpitAppWithHandle(deps: CockpitAppDeps): CockpitAppHand
       const isWrite = c.req.method === "POST" || c.req.method === "PUT" || c.req.method === "PATCH";
       const bucket = isWrite ? "post" : "get";
       const limit = isWrite ? config.rateLimitPostMax : config.rateLimitGetMax;
-      const clientIp = extractClientIp(c, config.trustProxy);
+      const clientIp = extractClientIp(c, config.trustProxy, {
+        trustedProxies: config.trustedProxies,
+        trustedProxyHops: config.trustedProxyHops,
+      });
       const result = rateLimiter.consume(`${bucket}:${clientIp}`, limit);
 
       c.header("X-RateLimit-Limit", String(limit));
@@ -112,6 +111,7 @@ export function createCockpitAppWithHandle(deps: CockpitAppDeps): CockpitAppHand
   app.use("/api/v1/migration/check", jsonBodyLimit);
   app.use("/api/v1/migration/schema-diff", jsonBodyLimit);
   app.use("/api/v1/indexer/parity", jsonBodyLimit);
+  app.use("/api/v1/diagnostics/bundle", jsonBodyLimit);
   app.use("/api/v1/bundle", jsonBodyLimit);
 
   // 4. Declarative API Routes
@@ -265,9 +265,21 @@ export function createCockpitAppWithHandle(deps: CockpitAppDeps): CockpitAppHand
     return c.json(result, 200);
   });
 
-  app.post("/api/v1/bundle", async (c) => {
+  const handleBundleRequest = async (c: Context): Promise<Response> => {
     const jsonRes = await parseJsonSafe(c);
     if (!jsonRes.ok) return jsonRes.response;
+
+    const forbiddenField = hasForbiddenTargetOverride(c, jsonRes.data);
+    if (forbiddenField) {
+      const status = config.publicReadonlyDemo ? 403 : 400;
+      return c.json(
+        {
+          error: `User-supplied target field "${forbiddenField}" is forbidden (configured daemon endpoints only)`,
+          code: "SSRF_TARGET_FORBIDDEN",
+        },
+        status,
+      );
+    }
 
     const parsed = BundleRequestSchema.safeParse(jsonRes.data);
     if (!parsed.success) {
@@ -299,18 +311,19 @@ export function createCockpitAppWithHandle(deps: CockpitAppDeps): CockpitAppHand
 
     const effectiveRedactNetwork = parsed.data.redactNetworkAddresses ?? parsed.data.redactIps;
 
-    let bundle: SanitizedSupportBundle;
-    if (effectiveRedactNetwork === undefined) {
-      bundle = deps.sanitizer.generateSupportBundle(deps.store, rawConfigs);
-    } else {
-      const requestSanitizer = new BundleSanitizer({
-        redactNetworkAddresses: effectiveRedactNetwork,
-      });
-      bundle = requestSanitizer.generateSupportBundle(deps.store, rawConfigs);
-    }
+    const bundle = deps.sanitizer.generateSupportBundle(
+      deps.store,
+      rawConfigs,
+      effectiveRedactNetwork === undefined
+        ? undefined
+        : { redactNetworkAddresses: effectiveRedactNetwork },
+    );
 
     return c.json(bundle, 200);
-  });
+  };
+
+  app.post("/api/v1/diagnostics/bundle", handleBundleRequest);
+  app.post("/api/v1/bundle", handleBundleRequest);
 
   // 5. Static dist/web + SPA fallback (non-/api/ GET/HEAD only)
   app.get("*", async (c, next) => {

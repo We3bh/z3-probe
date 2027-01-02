@@ -27,8 +27,7 @@ export function MaskedSplitDiff({ activeTab, report, screenShareSafe }: MaskedSp
     <div className="mt-3 max-h-[420px] overflow-auto rounded-lg border border-[#23232B] bg-[#0C0C0F]">
       {!report || report.rows.length === 0 ? (
         <div className="p-8 text-center font-mono text-xs text-zinc-500">
-          No content in {activeTab}. Paste a configuration file or load synthetic Z3 samples to
-          inspect line-by-line redactions.
+          No content in {activeTab}. Paste a config or load samples.
         </div>
       ) : (
         <div className="divide-y divide-[#18181F] font-mono text-xs">

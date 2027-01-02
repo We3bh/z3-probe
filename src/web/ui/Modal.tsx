@@ -6,6 +6,7 @@ export interface ModalProps {
   readonly ariaLabel: string;
   readonly onClose: () => void;
   readonly maxWidthClass?: string;
+  readonly panelAttrs?: Readonly<Record<string, string>>;
   readonly children: ReactNode;
   readonly onKeyDown?: (event: KeyboardEvent<HTMLDivElement>) => void;
 }
@@ -41,6 +42,7 @@ export function Modal({
   ariaLabel,
   onClose,
   maxWidthClass = "max-w-2xl",
+  panelAttrs,
   children,
   onKeyDown,
 }: ModalProps) {
@@ -84,6 +86,7 @@ export function Modal({
     >
       <div
         ref={dialogRef}
+        {...panelAttrs}
         className={`w-full overflow-hidden rounded-xl border border-[#2A2A35] bg-[#111115] shadow-2xl ${maxWidthClass}`}
       >
         {children}

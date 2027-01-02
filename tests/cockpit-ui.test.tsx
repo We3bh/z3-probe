@@ -824,4 +824,143 @@ describe("Web UI Components, Telemetry Adapter & Migration Catalog", () => {
     expect(col.stats.zebraRpcP95Ms).toBe(85);
     expect(col.stats.zainoGrpcP95Ms).toBe(42);
   });
+
+  it("summarizeHealthBanner and buildHealthBannerState distinguish syncing, degraded, not_configured, offline, and secondary daemon states", () => {
+    const base = buildSyntheticTestnetTick(1_800_000_000_000, 1);
+
+    const syncingZebra: Z3HealthSnapshot = {
+      ...base,
+      zebra: { ...base.zebra, connectivity: "syncing", blocks: 1200, headers: 2500 },
+    };
+    const syncingState = buildHealthBannerState(syncingZebra, false);
+    expect(syncingState.tone).toBe("warning");
+    expect(syncingState.message).toContain("Zebra syncing");
+    expect(syncingState.message.toLowerCase()).not.toContain("offline");
+
+    const degradedZebra: Z3HealthSnapshot = {
+      ...base,
+      zebra: { ...base.zebra, connectivity: "degraded", errorMessage: "HTTP 503" },
+    };
+    const degradedState = buildHealthBannerState(degradedZebra, false);
+    expect(degradedState.tone).toBe("warning");
+    expect(degradedState.message).toContain("Zebra degraded");
+    expect(degradedState.message).toContain("HTTP 503");
+    expect(degradedState.message.toLowerCase()).not.toContain("offline");
+
+    const unconfiguredZebra: Z3HealthSnapshot = {
+      ...base,
+      zebra: { ...base.zebra, connectivity: "not_configured", errorMessage: undefined },
+    };
+    const unconfiguredState = buildHealthBannerState(unconfiguredZebra, false);
+    expect(unconfiguredState.tone).toBe("neutral");
+    expect(unconfiguredState.message).toContain("not configured");
+    expect(unconfiguredState.message.toLowerCase()).not.toContain("offline");
+
+    const offlineZebra: Z3HealthSnapshot = {
+      ...base,
+      zebra: { ...base.zebra, connectivity: "offline", errorMessage: "ECONNREFUSED" },
+    };
+    expect(buildHealthBannerState(offlineZebra, false).tone).toBe("error");
+    expect(summarizeHealthBanner(offlineZebra)).toContain("offline");
+
+    const degradedZaino: Z3HealthSnapshot = {
+      ...base,
+      indexerLagBlocks: 0,
+      zaino: { ...base.zaino, connectivity: "degraded", errorMessage: "timeout" },
+    };
+    const zainoDegradedState = buildHealthBannerState(degradedZaino, false);
+    expect(zainoDegradedState.tone).toBe("warning");
+    expect(zainoDegradedState.message).toContain("Zaino degraded");
+
+    const unconfiguredZallet: Z3HealthSnapshot = {
+      ...base,
+      indexerLagBlocks: 0,
+      zallet: { connectivity: "not_configured" },
+    };
+    expect(buildHealthBannerState(unconfiguredZallet, false).tone).toBe("healthy");
+
+    const degradedZallet: Z3HealthSnapshot = {
+      ...base,
+      indexerLagBlocks: 0,
+      zallet: { connectivity: "degraded", errorMessage: "HTTP 401" },
+    };
+    const zalletDegradedState = buildHealthBannerState(degradedZallet, false);
+    expect(zalletDegradedState.tone).toBe("warning");
+    expect(zalletDegradedState.message).toContain("Zallet degraded");
+
+    const zalletDegradedNoZaino = buildHealthBannerState(
+      {
+        ...base,
+        indexerLagBlocks: 0,
+        zaino: { ...base.zaino, connectivity: "not_configured" },
+        zallet: { connectivity: "degraded", errorMessage: "HTTP 503" },
+      },
+      false,
+    );
+    expect(zalletDegradedNoZaino.tone).toBe("warning");
+    expect(zalletDegradedNoZaino.message).toContain("Zallet degraded");
+
+    const zalletOfflineNoZaino = buildHealthBannerState(
+      {
+        ...base,
+        indexerLagBlocks: 0,
+        zaino: { ...base.zaino, connectivity: "not_configured" },
+        zallet: { connectivity: "offline", errorMessage: "ECONNREFUSED" },
+      },
+      false,
+    );
+    expect(zalletOfflineNoZaino.tone).toBe("warning");
+    expect(zalletOfflineNoZaino.message).toContain("Zallet offline");
+
+    const zainoSyncingWithLag = buildHealthBannerState(
+      {
+        ...base,
+        indexerLagBlocks: 5000,
+        zaino: { ...base.zaino, connectivity: "syncing", indexedHeight: 0 },
+      },
+      false,
+    );
+    expect(zainoSyncingWithLag.tone).toBe("warning");
+    expect(zainoSyncingWithLag.message).toContain("Zaino syncing");
+
+    const appHtml = renderToStaticMarkup(<App />);
+    expect(appHtml).toContain('aria-live="polite"');
+    expect(appHtml).toContain("data-tone=");
+    expect(appHtml).toContain('aria-haspopup="dialog"');
+  });
+
+  it("renders ARIA combobox, scope aria-pressed, tabpanel linkage, and DiagnosticsScreen bundle source metadata", () => {
+    const paletteHtml = renderToStaticMarkup(
+      <CmdkPalette
+        open={true}
+        onClose={() => {}}
+        onSelectMethod={() => {}}
+        onNavigateTab={() => {}}
+      />,
+    );
+    expect(paletteHtml).toContain('role="combobox"');
+    expect(paletteHtml).toContain('aria-expanded="true"');
+    expect(paletteHtml).toContain('aria-autocomplete="list"');
+    expect(paletteHtml).toContain('role="listbox"');
+    expect(paletteHtml).toContain('aria-pressed="true"');
+    expect(paletteHtml).toContain('aria-pressed="false"');
+
+    const verifierHtml = renderToStaticMarkup(
+      <MigrationVerifierScreen focusedCatalogEntry={null} onClearFocusedEntry={() => {}} />,
+    );
+    expect(verifierHtml).toContain('role="tabpanel"');
+    expect(verifierHtml).toContain('id="workspace-editor-panel"');
+    expect(verifierHtml).toContain('aria-pressed="true"');
+    expect(verifierHtml).toContain('aria-pressed="false"');
+
+    const diagHtml = renderToStaticMarkup(
+      <DiagnosticsScreen latestSnapshot={null} recentSnapshots={[]} isStaticDemo={true} />,
+    );
+    expect(diagHtml).toContain('data-bundle-source="client"');
+    expect(diagHtml).toContain("Loopback 127.0.0.1 / ::1 preserved");
+    expect(diagHtml).toContain('aria-controls="diag-config-panel"');
+    expect(diagHtml).toContain('id="diag-config-panel"');
+    expect(diagHtml).toContain('aria-pressed="false"');
+    expect(diagHtml).toContain('aria-pressed="true"');
+  });
 });

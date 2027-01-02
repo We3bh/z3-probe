@@ -239,6 +239,7 @@ export function LiveSchemaDiffPanel({ isStaticDemo }: LiveSchemaDiffPanelProps) 
             </>
           )}
           <Btn
+            pressed={showEditor}
             onClick={() => {
               const next = !showEditor;
               setShowEditor(next);
@@ -280,6 +281,7 @@ export function LiveSchemaDiffPanel({ isStaticDemo }: LiveSchemaDiffPanelProps) 
             liveNodes?.map((n) => (
               <Btn
                 key={n.service}
+                pressed={selectedSvc === n.service && srcMode === "live"}
                 disabled={!n.report}
                 onClick={() => {
                   setSelectedSvc(n.service);
@@ -295,7 +297,7 @@ export function LiveSchemaDiffPanel({ isStaticDemo }: LiveSchemaDiffPanelProps) 
         </div>
       )}
 
-      {(staticMode || showEditor) && (
+      {showEditor && (
         <div className={`space-y-3 ${PANEL_CLS} p-4`}>
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex flex-wrap items-center gap-2">
@@ -368,7 +370,10 @@ export function LiveSchemaDiffPanel({ isStaticDemo }: LiveSchemaDiffPanelProps) 
           </div>
 
           <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#23232B] bg-[#111115] px-4 py-3 font-mono text-xs text-zinc-400">
-            <div className="flex flex-wrap items-center gap-2">
+            <fieldset
+              aria-label="Filter schema diff categories"
+              className="flex flex-wrap items-center gap-2"
+            >
               {(
                 [
                   ["all", `All (${rows.length})`],
@@ -380,6 +385,7 @@ export function LiveSchemaDiffPanel({ isStaticDemo }: LiveSchemaDiffPanelProps) 
               ).map(([c, lbl]) => (
                 <Btn
                   key={c}
+                  pressed={catFilter === c}
                   onClick={() => setCatFilter(c)}
                   cls={`rounded-md border px-2.5 py-1 ${
                     catFilter === c
@@ -390,7 +396,7 @@ export function LiveSchemaDiffPanel({ isStaticDemo }: LiveSchemaDiffPanelProps) 
                   {lbl}
                 </Btn>
               ))}
-            </div>
+            </fieldset>
             <span>
               {filteredRows.length}/{rows.length}
             </span>

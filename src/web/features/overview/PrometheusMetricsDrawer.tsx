@@ -25,6 +25,7 @@ export function PrometheusMetricsDrawer({ open, onClose, metrics }: PrometheusMe
 
   return (
     <section
+      id="prometheus-metrics-drawer"
       aria-label="Prometheus :9999 Metrics Inspector"
       data-testid="prometheus-metrics-drawer"
       className="rounded-xl border border-[#F4B728]/35 bg-[#111115] p-4 shadow-lg"
@@ -48,7 +49,7 @@ export function PrometheusMetricsDrawer({ open, onClose, metrics }: PrometheusMe
               aria-label="Filter Zebra Prometheus metrics"
               value={filterText}
               onChange={(e) => setFilterText(e.target.value)}
-              placeholder="Filter metric name (e.g. rpc, chain, mempool)..."
+              placeholder="Filter metrics..."
               className="w-60 rounded-lg border border-[#23232B] bg-[#0C0C0F] py-1 pr-2.5 pl-8 font-mono text-xs text-zinc-100 placeholder-zinc-500 focus:border-[#F4B728]/50 focus:outline-none"
             />
           </div>
@@ -58,8 +59,7 @@ export function PrometheusMetricsDrawer({ open, onClose, metrics }: PrometheusMe
 
       {totalCount === 0 ? (
         <div className="py-6 text-center font-mono text-xs text-zinc-500">
-          No Prometheus counters exposed on this snapshot yet (ensure zebrad.toml [metrics]
-          endpoint_addr = &quot;127.0.0.1:9999&quot; is enabled).
+          No metrics on this snapshot (enable [metrics] endpoint_addr in zebrad.toml).
         </div>
       ) : entries.length === 0 ? (
         <div className="py-6 text-center font-mono text-xs text-zinc-500">

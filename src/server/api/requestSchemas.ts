@@ -21,6 +21,10 @@ export interface CockpitSecurityConfig {
   rateLimitPostMax?: number;
   /** Trust X-Forwarded-For / X-Real-IP when true or loopback-proxied unless explicitly false */
   trustProxy?: boolean;
+  /** Optional list of trusted proxy IPs or CIDRs (TRUSTED_PROXIES env, comma-separated) */
+  trustedProxies?: string[];
+  /** Number of trailing X-Forwarded-For proxy hops to skip (TRUSTED_PROXY_HOPS env, positive int) */
+  trustedProxyHops?: number;
   /** Directory containing built frontend assets (default: path.resolve(process.cwd(), "dist/web")) */
   staticDir?: string;
 }
@@ -34,6 +38,8 @@ export interface ResolvedCockpitConfig {
   rateLimitGetMax: number;
   rateLimitPostMax: number;
   trustProxy: TrustProxyMode;
+  trustedProxies?: string[];
+  trustedProxyHops?: number;
   staticDir: string;
 }
 
@@ -46,6 +52,7 @@ const DEFAULT_RATE_POST_MAX = 20;
 
 const SSRF_FORBIDDEN_FIELDS = [
   "zebraUrl",
+  "zainoUrl",
   "zainoTarget",
   "zalletUrl",
   "targetUrl",
@@ -100,16 +107,18 @@ export const IndexerParityBodySchema = z
   })
   .strict();
 
-const ConfigFileEntrySchema = z.object({
-  name: z
-    .string()
-    .min(1)
-    .max(128)
-    .refine((n) => !n.includes("..") && !n.includes("\0") && !DISALLOWED_KEYS.has(n), {
-      message: "Invalid config file name",
-    }),
-  content: z.string().max(200_000),
-});
+const ConfigFileEntrySchema = z
+  .object({
+    name: z
+      .string()
+      .min(1)
+      .max(128)
+      .refine((n) => !n.includes("..") && !n.includes("\0") && !DISALLOWED_KEYS.has(n), {
+        message: "Invalid config file name",
+      }),
+    content: z.string().max(200_000),
+  })
+  .strict();
 
 export const BundleRequestSchema = z
   .object({
@@ -134,7 +143,32 @@ function parsePositiveInt(raw: string | undefined, fallback: number): number {
   return Number.isInteger(parsed) && parsed > 0 ? parsed : fallback;
 }
 
+function parseOptionalPositiveInt(raw: string | undefined): number | undefined {
+  if (!raw) return undefined;
+  const parsed = Number(raw);
+  return Number.isInteger(parsed) && parsed > 0 ? parsed : undefined;
+}
+
+function parseTrustedProxiesList(raw: string | undefined): string[] | undefined {
+  if (!raw) return undefined;
+  const entries = raw
+    .split(",")
+    .map((entry) => entry.trim())
+    .filter((entry) => entry.length > 0);
+  return entries.length > 0 ? entries : undefined;
+}
+
 export function resolveConfig(input?: CockpitSecurityConfig): ResolvedCockpitConfig {
+  const trustedProxies = input?.trustedProxies
+    ? input.trustedProxies.map((entry) => entry.trim()).filter((entry) => entry.length > 0)
+    : parseTrustedProxiesList(process.env.TRUSTED_PROXIES);
+  const trustedProxyHops =
+    input?.trustedProxyHops !== undefined &&
+    Number.isInteger(input.trustedProxyHops) &&
+    input.trustedProxyHops > 0
+      ? input.trustedProxyHops
+      : parseOptionalPositiveInt(process.env.TRUSTED_PROXY_HOPS);
+
   return {
     publicReadonlyDemo: input?.publicReadonlyDemo ?? process.env.PUBLIC_READONLY_DEMO === "true",
     maxSseClients:
@@ -167,6 +201,8 @@ export function resolveConfig(input?: CockpitSecurityConfig): ResolvedCockpitCon
         DEFAULT_RATE_POST_MAX,
       ),
     trustProxy: resolveTrustProxyMode(input?.trustProxy),
+    ...(trustedProxies && trustedProxies.length > 0 ? { trustedProxies } : {}),
+    ...(trustedProxyHops !== undefined ? { trustedProxyHops } : {}),
     staticDir:
       input?.staticDir ?? (process.env.STATIC_DIR || path.resolve(process.cwd(), "dist/web")),
   };

@@ -116,12 +116,12 @@ const CHECK_USAGE =
 const COMPARE_INDEXER_USAGE =
   "Usage: z3-probe compare-indexer [--legacy <host:port>] [--zaino|--target <host:port>] [--height <uint>] [--max-lag <uint>] [--timeout-ms <uint>] [--legacy-tls] [--zaino-tls|--target-tls] [--strict] [--format md|json] [-o|--output <path>]";
 
-const HELP_TEXT = `z3-probe v${CLI_VERSION} - Read-only Z3 observability & zcashd -> Z3 migration CLI
+const HELP_TEXT = `z3-probe v${CLI_VERSION} - Read-only Zcash node/indexer observability & migration CLI (Zebra/Zakura, Zaino/Ztreamer, Zallet)
 
 Commands:
-  serve                        Start the read-only Z3 cockpit HTTP/SSE server
+  serve                        Start the read-only observability cockpit HTTP/SSE server
   check [<file-or-dir|->]      Audit legacy zcashd RPC/REST/ZMQ/notify usage or live OpenRPC schemas
-  compare-indexer              Compare read-only ZIP-307 parity between legacy lightwalletd and Zaino
+  compare-indexer              Compare read-only NU8 ZIP-307 parity between lightwalletd and Zaino/Ztreamer
 
 Check Options:
   --format <md|json|sarif>     Output format (default: md)
@@ -428,6 +428,8 @@ async function runCliSmokeTest(
 
   const zebraUrl = (parsed.zebraUrl ?? process.env.ZEBRA_RPC_URL ?? "").trim();
   const zainoTarget = (parsed.zainoTarget ?? process.env.ZAINO_GRPC_TARGET ?? "").trim();
+  const zainoRpcUrl =
+    process.env.ZAINO_RPC_URL?.trim() || process.env.ZAINO_JSON_RPC_URL?.trim() || "";
   const zalletUrl = (parsed.zalletUrl ?? process.env.ZALLET_RPC_URL ?? "").trim();
   const zebraCookie = (parsed.zebraCookie ?? process.env.ZEBRA_COOKIE_PATH ?? "").trim();
   const zalletCookie = (parsed.zalletCookie ?? process.env.ZALLET_COOKIE_PATH ?? "").trim();
@@ -435,15 +437,21 @@ async function runCliSmokeTest(
   const zebra = new ZebraRpcClient({
     rpcUrl: zebraUrl,
     cookiePath: zebraCookie || undefined,
+    rpcUser: process.env.ZEBRA_RPC_USER ?? "",
+    rpcPassword: process.env.ZEBRA_RPC_PASSWORD ?? "",
     timeoutMs: 2500,
   });
   const zaino = new ZainoGrpcClient({
     grpcTarget: zainoTarget,
+    ...(zainoRpcUrl ? { rpcUrl: zainoRpcUrl } : {}),
+    useTls: process.env.ZAINO_USE_TLS === "true",
     timeoutMs: 2500,
   });
   const zallet = new ZalletRpcClient({
     rpcUrl: zalletUrl,
     cookiePath: zalletCookie || undefined,
+    rpcUser: process.env.ZALLET_RPC_USER ?? "",
+    rpcPassword: process.env.ZALLET_RPC_PASSWORD ?? "",
     timeoutMs: 2500,
   });
 
@@ -541,11 +549,15 @@ async function runCliSchemaDiff(
   const zebra = new ZebraRpcClient({
     rpcUrl: zebraUrl,
     cookiePath: zebraCookie || undefined,
+    rpcUser: process.env.ZEBRA_RPC_USER ?? "",
+    rpcPassword: process.env.ZEBRA_RPC_PASSWORD ?? "",
     timeoutMs: 3000,
   });
   const zallet = new ZalletRpcClient({
     rpcUrl: zalletUrl,
     cookiePath: zalletCookie || undefined,
+    rpcUser: process.env.ZALLET_RPC_USER ?? "",
+    rpcPassword: process.env.ZALLET_RPC_PASSWORD ?? "",
     timeoutMs: 3000,
   });
 

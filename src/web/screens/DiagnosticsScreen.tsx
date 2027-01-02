@@ -1,6 +1,8 @@
+/// <reference types="vite/client" />
+
 import { Activity, AlertTriangle, Check, FileCode2, Lock, RefreshCw } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { Z3HealthSnapshot } from "../../shared/contracts.ts";
+import type { SanitizedSupportBundle, Z3HealthSnapshot } from "../../shared/contracts.ts";
 import { buildGitHubIssueMarkdown } from "../features/diagnostics/IncidentMarkdownBuilder.ts";
 import {
   MaskedSplitDiff,
@@ -20,14 +22,30 @@ import {
   readDroppedTextFile,
   triggerBrowserDownload,
 } from "../lib/fileDrop.ts";
-import { CopyBtn } from "../ui/Badge.tsx";
+import { ActionBtn as Btn, CopyBtn, PRI_BTN, SEC_BTN } from "../ui/Badge.tsx";
 
 export interface DiagnosticsScreenProps {
   readonly latestSnapshot: Z3HealthSnapshot | null;
   readonly recentSnapshots: readonly Z3HealthSnapshot[];
+  readonly isStaticDemo?: boolean;
   readonly initialActiveTab?: ConfigTabId;
   readonly initialConfigs?: Partial<Record<ConfigTabId, string>>;
   readonly onConfigTabChange?: (tab: ConfigTabId) => void;
+}
+
+const ENV_STATIC =
+  typeof import.meta.env !== "undefined" && import.meta.env.VITE_STATIC_DEMO === "true";
+
+function isValidServerBundle(v: unknown): v is SanitizedSupportBundle {
+  if (!v || typeof v !== "object") return false;
+  const b = v as SanitizedSupportBundle;
+  return (
+    b.redactionApplied === true &&
+    b.sanitizedConfigs !== null &&
+    typeof b.sanitizedConfigs === "object" &&
+    !Array.isArray(b.sanitizedConfigs) &&
+    Array.isArray(b.recentLagHistory)
+  );
 }
 
 export function routeConfigFileNameToTab(fileName: string, fallbackTab: ConfigTabId): ConfigTabId {
@@ -41,10 +59,12 @@ export function routeConfigFileNameToTab(fileName: string, fallbackTab: ConfigTa
 export function DiagnosticsScreen({
   latestSnapshot,
   recentSnapshots,
+  isStaticDemo,
   initialActiveTab = "zallet.toml",
   initialConfigs,
   onConfigTabChange,
 }: DiagnosticsScreenProps) {
+  const staticMode = Boolean(isStaticDemo || ENV_STATIC);
   const [configs, setConfigs] = useState<Record<ConfigTabId, string>>(() => ({
     ...buildSyntheticSampleConfigs(),
     ...initialConfigs,
@@ -54,7 +74,12 @@ export function DiagnosticsScreen({
   const [screenShareSafe, setScreenShareSafe] = useState(false);
   const [previewMode, setPreviewMode] = useState<"diff" | "json">("diff");
   const [isDragOver, setIsDragOver] = useState(false);
+  const [serverBundleState, setServerBundleState] = useState<{
+    key: string;
+    bundle: SanitizedSupportBundle;
+  } | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const hasMountedRef = useRef(false);
 
   useEffect(() => {
     setActiveTab(initialActiveTab);
@@ -72,21 +97,71 @@ export function DiagnosticsScreen({
     [recentSnapshots],
   );
 
-  const preview = useMemo(() => {
-    const nonEmptyConfigs = Object.fromEntries(
-      Object.entries(configs).filter(([, content]) => content.trim().length > 0),
-    );
-    return buildClientSanitizedBundle({
-      rawConfigs: nonEmptyConfigs,
-      redactNetworkAddresses,
-      latestSnapshot,
-      recentLagHistory,
-    });
-  }, [configs, redactNetworkAddresses, latestSnapshot, recentLagHistory]);
+  const nonEmptyConfigs = useMemo(
+    () =>
+      Object.fromEntries(
+        Object.entries(configs).filter(([, content]) => content.trim().length > 0),
+      ),
+    [configs],
+  );
+  const bundleReqBody = useMemo(
+    () => JSON.stringify({ configs: nonEmptyConfigs, redactNetworkAddresses }),
+    [nonEmptyConfigs, redactNetworkAddresses],
+  );
 
+  useEffect(() => {
+    if (staticMode || typeof fetch !== "function") {
+      setServerBundleState(null);
+      return;
+    }
+    const controller = new AbortController();
+    const delayMs = hasMountedRef.current ? 150 : 0;
+    hasMountedRef.current = true;
+
+    const timer = setTimeout(() => {
+      void fetch("/api/v1/diagnostics/bundle", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: bundleReqBody,
+        signal: controller.signal,
+      })
+        .then((res) => (res.ok ? res.json() : null))
+        .then((data: unknown) => {
+          if (controller.signal.aborted) return;
+          if (isValidServerBundle(data)) {
+            setServerBundleState({ key: bundleReqBody, bundle: data });
+          } else {
+            setServerBundleState(null);
+          }
+        })
+        .catch(() => {
+          if (!controller.signal.aborted) setServerBundleState(null);
+        });
+    }, delayMs);
+
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [staticMode, bundleReqBody]);
+
+  const preview = useMemo(
+    () =>
+      buildClientSanitizedBundle({
+        rawConfigs: nonEmptyConfigs,
+        redactNetworkAddresses,
+        latestSnapshot,
+        recentLagHistory,
+      }),
+    [nonEmptyConfigs, redactNetworkAddresses, latestSnapshot, recentLagHistory],
+  );
+
+  const usingServerBundle = !staticMode && serverBundleState?.key === bundleReqBody;
+  const effectiveBundle = usingServerBundle ? serverBundleState.bundle : preview.bundle;
+  const effectiveCountsByCategory = effectiveBundle.redactionBreakdown ?? preview.countsByCategory;
   const activeReport = preview.fileReports[activeTab];
-  const bundleJson = useMemo(() => JSON.stringify(preview.bundle, null, 2), [preview.bundle]);
-  const issueMarkdown = useMemo(() => buildGitHubIssueMarkdown(preview.bundle), [preview.bundle]);
+  const bundleJson = useMemo(() => JSON.stringify(effectiveBundle, null, 2), [effectiveBundle]);
+  const issueMarkdown = useMemo(() => buildGitHubIssueMarkdown(effectiveBundle), [effectiveBundle]);
   const maskedInputText = useMemo(() => maskConfigForScreenShare(activeReport), [activeReport]);
 
   const handleBatchFilesUpload = async (incoming: readonly DroppedWorkspaceFile[]) => {
@@ -121,12 +196,32 @@ export function DiagnosticsScreen({
     }
   };
 
-  const handleDownloadBundle = () =>
+  const handleDownloadBundle = async () => {
+    let payload = bundleJson;
+    if (!staticMode && typeof fetch === "function") {
+      try {
+        const res = await fetch("/api/v1/diagnostics/bundle", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: bundleReqBody,
+        });
+        if (res.ok) {
+          const data: unknown = await res.json();
+          if (isValidServerBundle(data)) {
+            setServerBundleState({ key: bundleReqBody, bundle: data });
+            payload = JSON.stringify(data, null, 2);
+          }
+        }
+      } catch {
+        // Fallback to local bundleJson
+      }
+    }
     triggerBrowserDownload(
-      bundleJson,
+      payload,
       `z3-support-bundle-sanitized-${Date.now()}.json`,
       "application/json;charset=utf-8",
     );
+  };
 
   return (
     <div className="space-y-5">
@@ -143,12 +238,12 @@ export function DiagnosticsScreen({
               className="inline-flex items-center gap-1.5 rounded-full border border-[#F4B728]/40 bg-[#F4B728]/15 px-3 py-0.5 font-mono text-xs font-semibold text-[#F4B728] tabular-nums"
             >
               <Lock className="h-3 w-3" />
-              {preview.bundle.redactedFieldCount} secrets &amp; endpoints scrubbed
+              {effectiveBundle.redactedFieldCount} secrets &amp; endpoints scrubbed
             </span>
           </div>
           <p className="text-xs text-zinc-400">
-            Scrubs AGE-SECRET-KEY-1, .cookie tokens, [[rpc.auth]] pwhash, zip32seedfp1, Zcash
-            viewing/spending keys, PEM/PGP keys, and optional peer IPs/.onion before export.
+            Scrubs age keys, .cookie tokens, pwhash, seed fingerprints, viewing/spending keys,
+            PEM/PGP, and optional peer IPs/.onion.
           </p>
         </div>
 
@@ -184,17 +279,12 @@ export function DiagnosticsScreen({
             </span>
           </label>
 
-          <button
-            type="button"
-            onClick={() => setConfigs(buildSyntheticSampleConfigs())}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 font-mono text-xs text-zinc-200 hover:border-[#F4B728]/50 hover:text-[#F4B728]"
-          >
+          <Btn onClick={() => setConfigs(buildSyntheticSampleConfigs())} cls={SEC_BTN}>
             <Activity className="h-3.5 w-3.5 text-[#F4B728]" />
             Load Synthetic Z3 Samples
-          </button>
+          </Btn>
 
-          <button
-            type="button"
+          <Btn
             onClick={() =>
               setConfigs(
                 Object.fromEntries(CONFIG_TAB_IDS.map((id) => [id, ""])) as Record<
@@ -203,18 +293,18 @@ export function DiagnosticsScreen({
                 >,
               )
             }
-            className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-[#0C0C0F] px-2.5 py-2 font-mono text-xs text-zinc-400 hover:text-zinc-200"
+            cls="inline-flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-[#0C0C0F] px-2.5 py-2 font-mono text-xs text-zinc-400 hover:text-zinc-200"
           >
             <RefreshCw className="h-3.5 w-3.5" />
             Clear
-          </button>
+          </Btn>
         </div>
       </section>
 
       {/* Category Breakdown Pills */}
-      {Object.keys(preview.countsByCategory).length > 0 && (
+      {Object.keys(effectiveCountsByCategory).length > 0 && (
         <div className="flex flex-wrap items-center gap-2">
-          {Object.entries(preview.countsByCategory).map(([category, count]) => (
+          {Object.entries(effectiveCountsByCategory).map(([category, count]) => (
             <span
               key={category}
               className="inline-flex items-center gap-1.5 rounded-md border border-emerald-500/25 bg-emerald-500/10 px-2.5 py-1 font-mono text-[11px] text-emerald-300 tabular-nums"
@@ -238,9 +328,11 @@ export function DiagnosticsScreen({
                 return (
                   <button
                     key={tabId}
+                    id={`diag-tab-${tabId}`}
                     type="button"
                     role="tab"
                     aria-selected={selected}
+                    aria-controls="diag-config-panel"
                     onClick={() => {
                       setActiveTab(tabId);
                       onConfigTabChange?.(tabId);
@@ -273,11 +365,12 @@ export function DiagnosticsScreen({
           >
             <span className="inline-flex items-center gap-2">
               <FileCode2 className="h-3.5 w-3.5 shrink-0 text-[#F4B728]" />
-              <span>Batch drop zebrad.toml, zaino.toml, zallet.toml &amp; zcash.conf</span>
+              <span>Drop zebrad.toml, zaino.toml, zallet.toml, or zcash.conf</span>
             </span>
             <input
               ref={fileInputRef}
               type="file"
+              aria-label="Upload Z3 configuration files"
               multiple
               accept=".toml,.conf,.txt,.log"
               className="hidden"
@@ -296,93 +389,106 @@ export function DiagnosticsScreen({
             </button>
           </section>
 
-          {screenShareSafe ? (
-            <section
-              data-testid="screen-share-masked-input"
-              aria-label={`Masked ${activeTab} preview (Screen-Share Safe)`}
-              className="mt-3 flex flex-1 flex-col justify-between rounded-lg border border-emerald-500/35 bg-[#0C0C0F] p-3 font-mono text-xs"
-            >
-              <div>
-                <div className="mb-2 flex items-center justify-between border-b border-zinc-800 pb-1.5 text-[11px] text-emerald-300">
-                  <span className="inline-flex items-center gap-1.5">
-                    <Lock className="h-3.5 w-3.5" />
-                    Screen-Share Safe Structural Mask Active
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => setScreenShareSafe(false)}
-                    className="rounded border border-zinc-700 bg-zinc-900 px-2 py-0.5 text-[10px] text-zinc-200 hover:border-[#F4B728]/40"
-                  >
-                    Edit Raw Input
-                  </button>
+          <div
+            id="diag-config-panel"
+            role="tabpanel"
+            aria-labelledby={`diag-tab-${activeTab}`}
+            className="mt-3 flex flex-1 flex-col"
+          >
+            {screenShareSafe ? (
+              <section
+                data-testid="screen-share-masked-input"
+                aria-label={`Masked ${activeTab} preview (Screen-Share Safe)`}
+                className="flex flex-1 flex-col justify-between rounded-lg border border-emerald-500/35 bg-[#0C0C0F] p-3 font-mono text-xs"
+              >
+                <div>
+                  <div className="mb-2 flex items-center justify-between border-b border-zinc-800 pb-1.5 text-[11px] text-emerald-300">
+                    <span className="inline-flex items-center gap-1.5">
+                      <Lock className="h-3.5 w-3.5" />
+                      Screen-Share Safe Structural Mask Active
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setScreenShareSafe(false)}
+                      className="rounded border border-zinc-700 bg-zinc-900 px-2 py-0.5 text-[10px] text-zinc-200 hover:border-[#F4B728]/40"
+                    >
+                      Edit Raw Input
+                    </button>
+                  </div>
+                  <pre className="max-h-[330px] overflow-auto leading-relaxed whitespace-pre-wrap text-zinc-300">
+                    {maskedInputText || `No content in ${activeTab}.`}
+                  </pre>
                 </div>
-                <pre className="max-h-[330px] overflow-auto leading-relaxed whitespace-pre-wrap text-zinc-300">
-                  {maskedInputText || `No content in ${activeTab}.`}
-                </pre>
-              </div>
-            </section>
-          ) : (
-            <textarea
-              aria-label={`Raw ${activeTab} input`}
-              value={configs[activeTab]}
-              onChange={(e) =>
-                setConfigs((prev) => ({
-                  ...prev,
-                  [activeTab]: e.target.value,
-                }))
-              }
-              spellCheck={false}
-              rows={15}
-              placeholder={`Paste ${activeTab} contents here to preview redactions...`}
-              className="mt-3 w-full flex-1 rounded-lg border border-[#23232B] bg-[#0C0C0F] p-3 font-mono text-xs leading-relaxed text-zinc-100 placeholder-zinc-600 focus:border-[#F4B728]/60 focus:outline-none"
-            />
-          )}
+              </section>
+            ) : (
+              <textarea
+                aria-label={`Raw ${activeTab} input`}
+                value={configs[activeTab]}
+                onChange={(e) =>
+                  setConfigs((prev) => ({
+                    ...prev,
+                    [activeTab]: e.target.value,
+                  }))
+                }
+                spellCheck={false}
+                rows={15}
+                placeholder={`Paste ${activeTab} contents here to preview redactions...`}
+                className="w-full flex-1 rounded-lg border border-[#23232B] bg-[#0C0C0F] p-3 font-mono text-xs leading-relaxed text-zinc-100 placeholder-zinc-600 focus:border-[#F4B728]/60 focus:outline-none"
+              />
+            )}
+          </div>
         </div>
 
         {/* Right: Interactive [REDACTED_*] Diff, GitHub Issue Markdown & Full JSON Bundle Preview */}
-        <div className="flex flex-col justify-between rounded-xl border border-[#23232B] bg-[#111115] p-4 xl:col-span-7">
+        <div
+          data-bundle-source={usingServerBundle ? "server" : "client"}
+          className="flex flex-col justify-between rounded-xl border border-[#23232B] bg-[#111115] p-4 xl:col-span-7"
+        >
           <div>
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#23232B] pb-3">
-              <div className="flex items-center gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => setPreviewMode("diff")}
-                  className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 font-mono text-xs font-medium transition-colors ${previewMode === "diff" ? "bg-[#F4B728] text-zinc-950" : "bg-[#0C0C0F] text-zinc-400 hover:text-zinc-100"}`}
-                >
-                  <Lock className="h-3.5 w-3.5" />
-                  Interactive [REDACTED_*] Diff ({activeTab})
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setPreviewMode("json")}
-                  className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 font-mono text-xs font-medium transition-colors ${previewMode === "json" ? "bg-[#F4B728] text-zinc-950" : "bg-[#0C0C0F] text-zinc-400 hover:text-zinc-100"}`}
-                >
-                  <FileCode2 className="h-3.5 w-3.5" />
-                  Full JSON Bundle Preview
-                </button>
-              </div>
+              <fieldset
+                aria-label="Sanitized output preview mode"
+                className="flex items-center gap-1.5"
+              >
+                {(
+                  [
+                    [
+                      "diff",
+                      <Lock key="l" className="h-3.5 w-3.5" />,
+                      `Interactive [REDACTED_*] Diff (${activeTab})`,
+                    ],
+                    [
+                      "json",
+                      <FileCode2 key="f" className="h-3.5 w-3.5" />,
+                      "Full JSON Bundle Preview",
+                    ],
+                  ] as const
+                ).map(([mode, icon, label]) => (
+                  <Btn
+                    key={mode}
+                    pressed={previewMode === mode}
+                    onClick={() => setPreviewMode(mode)}
+                    cls={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 font-mono text-xs font-medium transition-colors ${previewMode === mode ? "bg-[#F4B728] text-zinc-950" : "bg-[#0C0C0F] text-zinc-400 hover:text-zinc-100"}`}
+                  >
+                    {icon}
+                    {label}
+                  </Btn>
+                ))}
+              </fieldset>
 
               <div className="flex flex-wrap items-center gap-2">
                 <CopyBtn
                   text={issueMarkdown}
                   label="Copy GitHub Issue Markdown"
                   copiedLabel="Issue MD Copied"
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 py-1.5 font-mono text-xs text-zinc-200 hover:border-[#F4B728]/50 hover:text-[#F4B728]"
+                  className={SEC_BTN}
                   icon={<Check className="h-3.5 w-3.5 text-sky-400" />}
                 />
-                <CopyBtn
-                  text={bundleJson}
-                  label="Copy JSON"
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 py-1.5 font-mono text-xs text-zinc-200 hover:border-[#F4B728]/50"
-                />
-                <button
-                  type="button"
-                  onClick={handleDownloadBundle}
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-[#F4B728] px-3.5 py-1.5 font-mono text-xs font-semibold text-zinc-950 transition-colors hover:bg-[#f7c548]"
-                >
+                <CopyBtn text={bundleJson} label="Copy JSON" className={SEC_BTN} />
+                <Btn onClick={() => void handleDownloadBundle()} cls={PRI_BTN}>
                   <FileCode2 className="h-3.5 w-3.5" />
                   <span>Download Sanitized .json</span>
-                </button>
+                </Btn>
               </div>
             </div>
 
@@ -402,9 +508,9 @@ export function DiagnosticsScreen({
           <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-[#1E1E26] pt-3 font-mono text-[11px] text-zinc-400">
             <span className="inline-flex items-center gap-1.5 text-amber-300">
               <AlertTriangle className="h-3.5 w-3.5" />
-              Review custom comments for sensitive context before sharing publicly.
+              Review custom comments before sharing publicly.
             </span>
-            <span>Loopback 127.0.0.1 / ::1 preserved for local port diagnostics</span>
+            <span>Loopback 127.0.0.1 / ::1 preserved</span>
           </div>
         </div>
       </section>

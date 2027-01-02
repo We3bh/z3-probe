@@ -1,5 +1,5 @@
 import { Activity, FileCode2, Lock, Search } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { MigrationRuleStatus } from "../../shared/contracts.ts";
 import {
   type SidecarCompatMode,
@@ -34,7 +34,7 @@ import {
   readDroppedTextFile,
   triggerBrowserDownload,
 } from "../lib/fileDrop.ts";
-import { CopyBtn, PRI_BTN, SEC_BTN } from "../ui/Badge.tsx";
+import { ActionBtn as Btn, CopyBtn, PRI_BTN, SEC_BTN } from "../ui/Badge.tsx";
 
 export interface LiveSmokeCheckItem {
   readonly service: "zebra" | "zaino" | "zallet";
@@ -104,6 +104,7 @@ export function MigrationVerifierScreen({
   const resolvedInitialPreset = findPreset(initialPresetId) ?? MIGRATION_PRESETS[0]!;
 
   const [viewMode, setViewMode] = useState<MigrationViewMode>(initialViewMode ?? "audit");
+  const prevInitialViewRef = useRef<MigrationViewMode | undefined>(initialViewMode);
   const [activePresetId, setActivePresetId] = useState<string>(resolvedInitialPreset.id);
   const [files, setFiles] = useState<WorkspaceSourceFile[]>([
     {
@@ -151,8 +152,9 @@ export function MigrationVerifierScreen({
   }, [initialPresetId, activePresetId, applyPresetState]);
 
   useEffect(() => {
-    if (!initialViewMode) return;
-    setViewMode(initialViewMode);
+    if (initialViewMode === prevInitialViewRef.current) return;
+    prevInitialViewRef.current = initialViewMode;
+    setViewMode(initialViewMode ?? "audit");
   }, [initialViewMode]);
 
   useEffect(() => {
@@ -373,7 +375,10 @@ export function MigrationVerifierScreen({
     <div className="space-y-5">
       {/* Sub-navigation & Export Actions */}
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#23232B] bg-[#111115] p-4">
-        <div className="flex flex-wrap items-center gap-2">
+        <fieldset
+          aria-label="Migration verifier views"
+          className="flex flex-wrap items-center gap-2"
+        >
           {(
             [
               ["audit", FileCode2, `Code & Config Audit (${report.totalFindings} findings)`],
@@ -389,6 +394,7 @@ export function MigrationVerifierScreen({
             <button
               key={m}
               type="button"
+              aria-pressed={viewMode === m}
               onClick={() => selectView(m)}
               className={`inline-flex items-center gap-2 rounded-lg px-3.5 py-2 text-xs font-semibold transition-colors ${viewMode === m ? "bg-[#F4B728] text-zinc-950" : "border border-zinc-800 bg-zinc-900 text-zinc-300 hover:text-zinc-100"}`}
             >
@@ -396,7 +402,7 @@ export function MigrationVerifierScreen({
               {lbl}
             </button>
           ))}
-        </div>
+        </fieldset>
 
         <div className="flex flex-wrap items-center gap-2">
           {!isStaticDemo && (
@@ -416,8 +422,7 @@ export function MigrationVerifierScreen({
             copiedLabel="Markdown Copied"
             className={SEC_BTN}
           />
-          <button
-            type="button"
+          <Btn
             onClick={() =>
               dl(
                 formatMigrationJsonReport(
@@ -435,13 +440,12 @@ export function MigrationVerifierScreen({
                 "application/json",
               )
             }
-            className={SEC_BTN}
+            cls={SEC_BTN}
           >
             <FileCode2 className="h-3.5 w-3.5 text-sky-400" />
             <span>Export .json</span>
-          </button>
-          <button
-            type="button"
+          </Btn>
+          <Btn
             onClick={() =>
               dl(
                 `${JSON.stringify(buildSarifReport(report.auditReport, files.length > 1 ? "." : activeFile.filePath), null, 2)}\n`,
@@ -449,19 +453,15 @@ export function MigrationVerifierScreen({
                 "application/sarif+json",
               )
             }
-            className={SEC_BTN}
+            cls={SEC_BTN}
           >
             <Lock className="h-3.5 w-3.5 text-emerald-400" />
             <span>Export .sarif</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => dl(report.markdownSummary, "md", "text/markdown")}
-            className={PRI_BTN}
-          >
+          </Btn>
+          <Btn onClick={() => dl(report.markdownSummary, "md", "text/markdown")} cls={PRI_BTN}>
             <FileCode2 className="h-3.5 w-3.5" />
             <span>Export .md Report</span>
-          </button>
+          </Btn>
         </div>
       </div>
 
@@ -543,12 +543,15 @@ export function MigrationVerifierScreen({
               <Search className="pointer-events-none absolute top-2.5 left-3 h-3.5 w-3.5 text-zinc-500" />
               <input
                 type="text"
+                aria-label={
+                  viewMode === "audit" ? "Filter migration findings" : "Filter RPC catalog"
+                }
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 placeholder={
                   viewMode === "audit"
-                    ? "Filter detected findings by file, method, note, or line..."
-                    : "Filter 154 RPCs + 9 hooks (e.g. pczt_, getwalletstatus, getblock)..."
+                    ? "Filter findings by file, method, or line..."
+                    : "Filter 154 RPCs + 9 hooks..."
                 }
                 className="w-full rounded-lg border border-[#23232B] bg-[#0C0C0F] py-1.5 pr-3 pl-8 font-mono text-xs text-zinc-100 placeholder-zinc-500 focus:border-[#F4B728]/50 focus:outline-none"
               />

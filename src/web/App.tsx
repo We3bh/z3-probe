@@ -56,15 +56,84 @@ export interface AppHealthBannerState {
  * 2. Migration Verifier (135 zcashd 6.20.0 -> Z3 rules + 19 new Z3 RPCs + replacement snippets)
  * 3. Diagnostics (pre-download diff & JSON preview of SanitizedSupportBundle)
  */
+function resolveHealthBanner(snapshot: Z3HealthSnapshot | null): {
+  tone: HealthBannerTone;
+  message: string;
+} {
+  if (!snapshot) {
+    return { tone: "neutral", message: "Waiting for initial Z3 telemetry tick..." };
+  }
+  const { zebra, zaino, zallet, indexerLagBlocks } = snapshot;
+  if (zebra.connectivity === "offline") {
+    return {
+      tone: "error",
+      message: `Zebra node offline (${zebra.errorMessage ?? "unreachable"})`,
+    };
+  }
+  if (zebra.connectivity === "not_configured") {
+    return {
+      tone: "neutral",
+      message: zebra.errorMessage
+        ? `Zebra not configured (${zebra.errorMessage})`
+        : "Zebra RPC not configured (set ZEBRA_RPC_URL)",
+    };
+  }
+  if (zebra.connectivity === "degraded") {
+    return {
+      tone: "warning",
+      message: `Zebra degraded (${zebra.errorMessage ?? "health check failed"})`,
+    };
+  }
+  if (zebra.connectivity === "syncing") {
+    return {
+      tone: "warning",
+      message: `Zebra syncing · #${zebra.blocks}${indexerLagBlocks > 2 ? ` | Lag: ${indexerLagBlocks} blocks` : ""}`,
+    };
+  }
+  if (zaino?.connectivity === "offline") {
+    return {
+      tone: "warning",
+      message: `Zaino indexer offline (${zaino.errorMessage ?? "unreachable"})`,
+    };
+  }
+  if (zaino?.connectivity === "degraded") {
+    return {
+      tone: "warning",
+      message: `Zaino degraded (${zaino.errorMessage ?? "check indexer"})`,
+    };
+  }
+  if (zaino?.connectivity === "syncing") {
+    return {
+      tone: "warning",
+      message: `Zaino syncing · Zebra #${zebra.blocks} | Lag: ${indexerLagBlocks} blocks`,
+    };
+  }
+  if (zaino?.connectivity !== "not_configured" && indexerLagBlocks > 2) {
+    return {
+      tone: "warning",
+      message: `Warning: Zaino lags Zebra by ${indexerLagBlocks} blocks`,
+    };
+  }
+  if (zallet?.connectivity === "degraded" || zallet?.connectivity === "offline") {
+    return {
+      tone: "warning",
+      message: `Zebra #${zebra.blocks} · Zallet ${zallet.connectivity} (${zallet.errorMessage ?? "check wallet RPC"})`,
+    };
+  }
+  if (zaino?.connectivity === "not_configured") {
+    return {
+      tone: "neutral",
+      message: `Zebra #${zebra.blocks} · Zaino indexer not configured`,
+    };
+  }
+  return {
+    tone: "healthy",
+    message: `Z3 Healthy · Zebra #${zebra.blocks} | Lag: ${indexerLagBlocks} blocks`,
+  };
+}
+
 export function summarizeHealthBanner(snapshot: Z3HealthSnapshot | null): string {
-  if (!snapshot) return "Waiting for initial Z3 telemetry tick...";
-  if (snapshot.zebra.connectivity !== "online") {
-    return `Zebra node offline (${snapshot.zebra.errorMessage ?? "unreachable"})`;
-  }
-  if (snapshot.indexerLagBlocks > 2) {
-    return `Warning: Zaino lags Zebra by ${snapshot.indexerLagBlocks} blocks`;
-  }
-  return `Z3 Healthy · Zebra #${snapshot.zebra.blocks} | Lag: ${snapshot.indexerLagBlocks} blocks`;
+  return resolveHealthBanner(snapshot).message;
 }
 
 export function buildHealthBannerState(
@@ -78,15 +147,10 @@ export function buildHealthBannerState(
       isStaticDemo: true,
     };
   }
+  const resolved = resolveHealthBanner(snapshot);
   return {
-    tone: !snapshot
-      ? "neutral"
-      : snapshot.zebra.connectivity !== "online"
-        ? "error"
-        : snapshot.indexerLagBlocks > 2
-          ? "warning"
-          : "healthy",
-    message: summarizeHealthBanner(snapshot),
+    tone: resolved.tone,
+    message: resolved.message,
     isStaticDemo: Boolean(isStaticDemo),
   };
 }
@@ -402,11 +466,11 @@ export function App() {
               <div className="flex items-center gap-2">
                 <h1 className="text-base font-semibold tracking-tight text-zinc-100">z3-probe</h1>
                 <span className="rounded border border-zinc-800 bg-zinc-900 px-1.5 py-0.5 font-mono text-[10px] text-zinc-400">
-                  Zebra · Zaino · Zallet
+                  Zebra/Zakura · Zaino/Ztreamer · Zallet
                 </span>
               </div>
               <p className="text-xs text-zinc-400">
-                Read-Only Zebra · Zaino · Zallet Observability &amp; zcashd 6.20 -&gt; Z3 Verifier
+                Read-only Zcash stack observability &amp; zcashd -&gt; Z3 verifier
               </p>
             </div>
           </div>
@@ -416,6 +480,8 @@ export function App() {
             <button
               type="button"
               onClick={() => setPaletteOpen(true)}
+              aria-haspopup="dialog"
+              aria-expanded={paletteOpen}
               aria-label="Open 154-method Z3 RPC Command Palette"
               className="inline-flex items-center gap-2.5 rounded-lg border border-[#2A2A35] bg-[#0C0C0F] px-3 py-1.5 font-mono text-xs text-zinc-300 transition-colors hover:border-[#F4B728]/50 hover:text-zinc-100"
             >
@@ -430,6 +496,8 @@ export function App() {
             <button
               type="button"
               onClick={() => setShortcutsOpen(true)}
+              aria-haspopup="dialog"
+              aria-expanded={shortcutsOpen}
               aria-label="Open keyboard shortcuts"
               title="Keyboard shortcuts (?)"
               className="inline-flex items-center gap-1 rounded-lg border border-[#2A2A35] bg-[#0C0C0F] px-2.5 py-1.5 font-mono text-xs text-zinc-300 transition-colors hover:border-[#F4B728]/50 hover:text-[#F4B728]"
@@ -567,6 +635,7 @@ export function App() {
           <DiagnosticsScreen
             latestSnapshot={latestSnapshot}
             recentSnapshots={snapshots}
+            isStaticDemo={IS_STATIC_DEMO}
             initialActiveTab={diagnosticsConfigTab}
             onConfigTabChange={setDiagnosticsConfigTab}
           />

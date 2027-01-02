@@ -28,10 +28,17 @@ import {
   RPC_MIGRATION_CATALOG,
 } from "../src/server/migration/rpcCatalog.ts";
 import {
+  entryToRpcRule,
+  Z3_FULL_CATALOG,
+  Z3_MIGRATION_SCAN_RULES,
+} from "../src/shared/catalog/z3RpcCatalog.ts";
+import {
   READ_ONLY_ZAINO_METHODS,
   READ_ONLY_ZALLET_METHODS,
   READ_ONLY_ZEBRA_METHODS,
 } from "../src/shared/contracts.ts";
+import { analyzeMigrationSource } from "../src/shared/migration/analyzer.ts";
+import { buildSarifReport } from "../src/shared/migration/formatters.ts";
 
 const execFileAsync = promisify(execFile);
 const REPO_ROOT = process.cwd();
@@ -173,6 +180,49 @@ describe("rpcCatalog completeness & upstream taxonomy (135 + 19 + 9)", () => {
     );
     expect(catalogSrc).not.toContain("https://");
     expect(catalogSrc).not.toContain("src/web");
+  });
+
+  it("maps all 163 Z3_FULL_CATALOG entries via entryToRpcRule with zero field diffs against RPC_MIGRATION_CATALOG and identical SARIF output", () => {
+    expect(Z3_FULL_CATALOG).toHaveLength(163);
+    expect(Z3_MIGRATION_SCAN_RULES).toHaveLength(144);
+    expect(Z3_FULL_CATALOG.map(entryToRpcRule)).toStrictEqual(RPC_MIGRATION_CATALOG);
+    expect(Z3_MIGRATION_SCAN_RULES.map(entryToRpcRule)).toStrictEqual(LEGACY_SCAN_RULES);
+
+    for (const entry of Z3_FULL_CATALOG) {
+      expect(entryToRpcRule({ ...entry })).toStrictEqual(getMigrationRuleById(entry.id));
+    }
+
+    const sample = [
+      'zcash-cli z_sendmany "u1src" "[]"',
+      'zcash-cli getaddressbalance "t1abc"',
+      'zcash-cli preciousblock "0000"',
+      "zallet rpc getwalletstatus",
+      'zallet rpc z_sendfromaccount "acct" "[]"',
+      'zallet rpc pczt_create "[]"',
+    ].join("\n");
+
+    const srvScan = new MigrationAnalyzer().analyzeLegacyInput(sample, { fileName: "ops.sh" });
+    const webScan = analyzeMigrationSource(sample, Z3_MIGRATION_SCAN_RULES, {
+      fileName: "ops.sh",
+    });
+    expect(webScan.auditReport.findings.map((f) => f.rule)).toStrictEqual(
+      srvScan.findings.map((f) => f.rule),
+    );
+    expect(buildSarifReport(webScan.auditReport, "ops.sh")).toStrictEqual(
+      buildSarifReport(srvScan, "ops.sh", { catalog: RPC_MIGRATION_CATALOG }),
+    );
+
+    const srvAll = new MigrationAnalyzer().analyzeLegacyInput(sample, {
+      fileName: "ops.sh",
+      includeNewZ3Rules: true,
+    });
+    const webAll = analyzeMigrationSource(sample, Z3_FULL_CATALOG, { fileName: "ops.sh" });
+    expect(webAll.auditReport.findings.map((f) => f.rule)).toStrictEqual(
+      srvAll.findings.map((f) => f.rule),
+    );
+    expect(buildSarifReport(webAll.auditReport, "ops.sh")).toStrictEqual(
+      buildSarifReport(srvAll, "ops.sh", { catalog: RPC_MIGRATION_CATALOG }),
+    );
   });
 });
 
@@ -666,15 +716,19 @@ describe("CLI flags, formats (md/json/sarif), stdin, directory walk & exit codes
     writeFileSync(path.join(dir, ".git/hooks/bad.sh"), "zcash-cli dumpprivkey\n", "utf8");
     writeFileSync(path.join(dir, "dist/bad.js"), 'rpc.call("dumpprivkey");\n', "utf8");
     writeFileSync(path.join(dir, "binary.dat"), Buffer.from([0x00, 0x01, 0x02, 0x64]));
+    writeFileSync(path.join(dir, "oversized.sh"), Buffer.alloc(2 * 1024 * 1024 + 10, 0x61));
     writeFileSync(path.join(dir, "app.sh"), "zcash-cli getblockchaininfo\n", "utf8");
+    symlinkSync(path.join(dir, "app.sh"), path.join(dir, "app-link.sh"));
 
     const defaultRes = await invokeCli(["check", dir, "--format", "json"]);
     expect(defaultRes.exitCode).toBe(0);
     const parsed = JSON.parse(defaultRes.stdout) as {
       scannedFiles: number;
       countsByStatus: { removed: number; supported_zebra: number };
+      files: Array<{ filePath: string }>;
     };
     expect(parsed.scannedFiles).toBe(1);
+    expect(parsed.files.map((f) => f.filePath)).toEqual(["app.sh"]);
     expect(parsed.countsByStatus.removed).toBe(0);
     expect(parsed.countsByStatus.supported_zebra).toBe(1);
 
@@ -976,5 +1030,270 @@ describe("CLI --smoke-test strict READ_ONLY_* allowlist & gRPC lifecycle", () =>
     const resPositional = await invokeCli(["serve", "unexpected-arg"]);
     expect(resPositional.exitCode).toBe(2);
     expect(resPositional.stderr).toContain('Unknown arguments for "serve"');
+  });
+
+  it("wires ZEBRA/ZALLET Basic Auth env vars, cookie precedence, ZAINO_RPC_URL, and ZAINO_USE_TLS=true in check --smoke-test and --schema-diff", async () => {
+    const expectedZebraAuth = `Basic ${Buffer.from("zebuser:zebpass", "utf8").toString("base64")}`;
+    const expectedZalletAuth = `Basic ${Buffer.from("zaluser:zalpass", "utf8").toString("base64")}`;
+    const expectedCookieAuth = `Basic ${Buffer.from("__cookie__:cookieWinsSecret", "utf8").toString("base64")}`;
+
+    let requireCookieForZebra = false;
+    let zainoRpcHits = 0;
+
+    const zebraSrv = http.createServer((req, res) => {
+      let body = "";
+      req.on("data", (c) => {
+        body += c.toString("utf8");
+      });
+      req.on("end", () => {
+        const expected = requireCookieForZebra ? expectedCookieAuth : expectedZebraAuth;
+        if (req.headers.authorization !== expected) {
+          res.writeHead(401).end("Unauthorized");
+          return;
+        }
+        const payload = JSON.parse(body || "{}") as { id?: unknown; method?: string };
+        res.writeHead(200, { "Content-Type": "application/json" });
+        if (payload.method === "rpc.discover") {
+          res.end(
+            JSON.stringify({
+              id: payload.id,
+              result: { openrpc: "1.2.6", info: { title: "zebra", version: "2.0.0" }, methods: [] },
+            }),
+          );
+        } else if (payload.method === "getblockchaininfo") {
+          res.end(
+            JSON.stringify({
+              id: payload.id,
+              result: { chain: "main", blocks: 100, headers: 100, verificationprogress: 1 },
+            }),
+          );
+        } else if (payload.method === "getnetworkinfo") {
+          res.end(
+            JSON.stringify({
+              id: payload.id,
+              result: { subversion: "/Zebra:7.0.0/", connections: 4 },
+            }),
+          );
+        } else {
+          res.end(JSON.stringify({ id: payload.id, result: { size: 0 } }));
+        }
+      });
+    });
+
+    const zalletSrv = http.createServer((req, res) => {
+      let body = "";
+      req.on("data", (c) => {
+        body += c.toString("utf8");
+      });
+      req.on("end", () => {
+        if (req.headers.authorization !== expectedZalletAuth) {
+          res.writeHead(401).end("Unauthorized");
+          return;
+        }
+        const payload = JSON.parse(body || "{}") as { id?: unknown; method?: string };
+        res.writeHead(200, { "Content-Type": "application/json" });
+        if (payload.method === "rpc.discover") {
+          res.end(
+            JSON.stringify({
+              id: payload.id,
+              result: {
+                openrpc: "1.2.6",
+                info: { title: "zallet", version: "0.1.0" },
+                methods: [],
+              },
+            }),
+          );
+        } else {
+          res.end(
+            JSON.stringify({
+              id: payload.id,
+              result: { version: "0.1.0-beta.3", synced_height: 100 },
+            }),
+          );
+        }
+      });
+    });
+
+    const zainoRpcSrv = http.createServer((_req, res) => {
+      zainoRpcHits += 1;
+      res
+        .writeHead(200, { "Content-Type": "application/json" })
+        .end(JSON.stringify({ id: "z3-probe", result: { blocks: 100 } }));
+    });
+
+    await new Promise<void>((resolve) => zebraSrv.listen(0, "127.0.0.1", resolve));
+    await new Promise<void>((resolve) => zalletSrv.listen(0, "127.0.0.1", resolve));
+    await new Promise<void>((resolve) => zainoRpcSrv.listen(0, "127.0.0.1", resolve));
+
+    const pkgDef = protoLoader.fromJSON(COMPACT_TX_STREAMER_DESCRIPTOR, {
+      longs: Number,
+      defaults: true,
+      oneofs: true,
+    });
+    const grpcRoot = grpc.loadPackageDefinition(pkgDef) as unknown as {
+      cash: {
+        z: { wallet: { sdk: { rpc: { CompactTxStreamer: { service: grpc.ServiceDefinition } } } } };
+      };
+    };
+    const zainoSrv = new grpc.Server();
+    zainoSrv.addService(grpcRoot.cash.z.wallet.sdk.rpc.CompactTxStreamer.service, {
+      GetLightdInfo: (_call: unknown, cb: (err: null, val: Record<string, unknown>) => void) => {
+        cb(null, {
+          version: "0.3.0",
+          vendor: "Zaino",
+          chainName: "main",
+          blockHeight: 100,
+          estimatedHeight: 100,
+          consensusBranchId: "c8e71055",
+        });
+      },
+      GetLatestBlock: (_call: unknown, cb: (err: null, val: Record<string, unknown>) => void) => {
+        cb(null, { height: 100, hash: Buffer.alloc(32) });
+      },
+    });
+    const grpcPort = await new Promise<number>((resolve, reject) => {
+      zainoSrv.bindAsync("127.0.0.1:0", grpc.ServerCredentials.createInsecure(), (err, port) => {
+        if (err) reject(err);
+        else resolve(port);
+      });
+    });
+
+    cleanups.push(
+      () =>
+        new Promise<void>((resolve) => {
+          zebraSrv.closeAllConnections?.();
+          zebraSrv.close(() => resolve());
+        }),
+      () =>
+        new Promise<void>((resolve) => {
+          zalletSrv.closeAllConnections?.();
+          zalletSrv.close(() => resolve());
+        }),
+      () =>
+        new Promise<void>((resolve) => {
+          zainoRpcSrv.closeAllConnections?.();
+          zainoRpcSrv.close(() => resolve());
+        }),
+      () => {
+        zainoSrv.forceShutdown();
+      },
+    );
+
+    const zebraPort = (zebraSrv.address() as { port: number }).port;
+    const zalletPort = (zalletSrv.address() as { port: number }).port;
+    const zainoRpcPort = (zainoRpcSrv.address() as { port: number }).port;
+    const dir = createTempDir();
+    const script = path.join(dir, "ops.sh");
+    const cookieFile = path.join(dir, ".cookie");
+    writeFileSync(script, "zcash-cli getblockchaininfo\n", "utf8");
+    writeFileSync(cookieFile, "__cookie__:cookieWinsSecret", "utf8");
+
+    const envKeys = [
+      "ZEBRA_RPC_USER",
+      "ZEBRA_RPC_PASSWORD",
+      "ZALLET_RPC_USER",
+      "ZALLET_RPC_PASSWORD",
+      "ZAINO_RPC_URL",
+      "ZAINO_JSON_RPC_URL",
+      "ZAINO_USE_TLS",
+      "ZEBRA_COOKIE_PATH",
+      "ZALLET_COOKIE_PATH",
+    ] as const;
+    const savedEnv = Object.fromEntries(envKeys.map((k) => [k, process.env[k]])) as Record<
+      (typeof envKeys)[number],
+      string | undefined
+    >;
+
+    try {
+      for (const k of envKeys) delete process.env[k];
+      process.env.ZEBRA_RPC_USER = "zebuser";
+      process.env.ZEBRA_RPC_PASSWORD = "zebpass";
+      process.env.ZALLET_RPC_USER = "zaluser";
+      process.env.ZALLET_RPC_PASSWORD = "zalpass";
+      process.env.ZAINO_RPC_URL = `http://127.0.0.1:${zainoRpcPort}`;
+      process.env.ZAINO_USE_TLS = "false";
+
+      // 1. check --smoke-test succeeds using Basic Auth env vars + ZAINO_RPC_URL
+      const smokeOk = await invokeCli([
+        "check",
+        script,
+        "--format",
+        "json",
+        "--smoke-test",
+        "--zebra-url",
+        `http://127.0.0.1:${zebraPort}`,
+        "--zaino-target",
+        `127.0.0.1:${grpcPort}`,
+        "--zallet-url",
+        `http://127.0.0.1:${zalletPort}`,
+      ]);
+      expect(smokeOk.exitCode).toBe(0);
+      expect(zainoRpcHits).toBeGreaterThanOrEqual(1);
+
+      // 2. check --schema-diff succeeds using Basic Auth env vars
+      const diffOk = await invokeCli([
+        "check",
+        "--schema-diff",
+        "--format",
+        "json",
+        "--zebra-url",
+        `http://127.0.0.1:${zebraPort}`,
+        "--zallet-url",
+        `http://127.0.0.1:${zalletPort}`,
+      ]);
+      expect(diffOk.exitCode).toBe(0);
+      const diffJson = JSON.parse(diffOk.stdout) as {
+        nodes: Array<{ service: string; status: string }>;
+      };
+      expect(diffJson.nodes.find((n) => n.service === "zebra")?.status).toBe("ok");
+      expect(diffJson.nodes.find((n) => n.service === "zallet")?.status).toBe("ok");
+
+      // 3. Cookie path takes precedence over Basic Auth env vars
+      requireCookieForZebra = true;
+      const cookieDiff = await invokeCli([
+        "check",
+        "--schema-diff",
+        "--format",
+        "json",
+        "--zebra-url",
+        `http://127.0.0.1:${zebraPort}`,
+        "--zebra-cookie",
+        cookieFile,
+        "--zallet-url",
+        `http://127.0.0.1:${zalletPort}`,
+      ]);
+      expect(cookieDiff.exitCode).toBe(0);
+      requireCookieForZebra = false;
+
+      // 4. ZAINO_USE_TLS=true causes smoke-test against insecure mock gRPC server to report offline
+      process.env.ZAINO_USE_TLS = "true";
+      const smokeTlsFail = await invokeCli([
+        "check",
+        script,
+        "--format",
+        "json",
+        "--smoke-test",
+        "--zebra-url",
+        `http://127.0.0.1:${zebraPort}`,
+        "--zaino-target",
+        `127.0.0.1:${grpcPort}`,
+        "--zallet-url",
+        `http://127.0.0.1:${zalletPort}`,
+      ]);
+      expect(smokeTlsFail.exitCode).toBe(1);
+      const tlsBody = JSON.parse(smokeTlsFail.stdout) as {
+        smokeTest: {
+          checks: Array<{ service: string; status: string }>;
+        };
+      };
+      expect(tlsBody.smokeTest.checks.find((c) => c.service === "zebra")?.status).toBe("ok");
+      expect(tlsBody.smokeTest.checks.find((c) => c.service === "zaino")?.status).toBe("offline");
+      expect(tlsBody.smokeTest.checks.find((c) => c.service === "zallet")?.status).toBe("ok");
+    } finally {
+      for (const k of envKeys) {
+        if (savedEnv[k] === undefined) delete process.env[k];
+        else process.env[k] = savedEnv[k];
+      }
+    }
   });
 });

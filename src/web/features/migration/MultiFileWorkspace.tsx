@@ -81,13 +81,14 @@ export function MultiFileWorkspace({
           <span className="font-mono text-[11px] text-zinc-500">4 scenarios</span>
         </div>
 
-        <div className="space-y-2">
+        <fieldset aria-label="Operator migration presets" className="space-y-2">
           {presets.map((preset) => {
             const selected = activePresetId === preset.id;
             return (
               <button
                 key={preset.id}
                 type="button"
+                aria-pressed={selected}
                 onClick={() => onSelectPreset(preset.id)}
                 className={`w-full rounded-lg border p-3 text-left transition-colors ${selected ? "border-[#F4B728]/60 bg-[#F4B728]/10 text-zinc-100" : "border-[#23232B] bg-[#0C0C0F] text-zinc-300 hover:border-zinc-700"}`}
               >
@@ -101,7 +102,7 @@ export function MultiFileWorkspace({
               </button>
             );
           })}
-        </div>
+        </fieldset>
 
         {/* Native HTML5 Multi-File & Folder Dropzone */}
         <section
@@ -116,15 +117,15 @@ export function MultiFileWorkspace({
         >
           <FileCode2 className="h-4 w-4 text-[#F4B728]" />
           <p className="mt-1.5 text-xs font-medium text-zinc-200">
-            Drop scripts, project folders, or zcash.conf locally
+            Drop scripts, folders, or zcash.conf
           </p>
           <p className="mt-0.5 text-[11px] text-zinc-500">
-            Batch multi-file &amp; folder drop: .sh · .py · .ts · .go · .rs · .conf (processed
-            locally in browser)
+            .sh · .py · .ts · .go · .rs · .conf (local only)
           </p>
           <input
             ref={fileInputRef}
             type="file"
+            aria-label="Choose local files to audit"
             multiple
             accept=".sh,.bash,.py,.ts,.tsx,.js,.mjs,.go,.rs,.conf,.toml,.json,.txt"
             className="hidden"
@@ -133,6 +134,7 @@ export function MultiFileWorkspace({
           <input
             ref={folderInputRef}
             type="file"
+            aria-label="Choose local folder to audit"
             multiple
             {...({ webkitdirectory: "", directory: "" } as Record<string, string>)}
             className="hidden"
@@ -161,48 +163,54 @@ export function MultiFileWorkspace({
       <div className="flex flex-col rounded-xl border border-[#23232B] bg-[#111115] p-4 lg:col-span-8">
         {/* Multi-File Workspace Tabs */}
         <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2 border-b border-[#1E1E26] pb-2.5">
-          <div
-            role="tablist"
-            aria-label="Audited workspace files"
-            className="flex flex-wrap items-center gap-1.5"
-          >
-            {files.map((file, idx) => {
-              const selected = idx === activeFileIndex;
-              const fileCount = summaryByPath.get(file.filePath)?.totalFindings ?? 0;
-              return (
-                <div
-                  key={`${file.filePath}:${idx}`}
-                  className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 font-mono text-xs transition-colors ${selected ? "border-[#F4B728]/60 bg-[#F4B728]/15 text-[#F4B728]" : "border-zinc-800 bg-[#0C0C0F] text-zinc-400 hover:text-zinc-200"}`}
-                >
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={selected}
-                    onClick={() => onSelectFileIndex(idx)}
-                    className="inline-flex items-center gap-1.5 text-left"
+          <div className="flex flex-wrap items-center gap-1.5">
+            <div
+              role="tablist"
+              aria-label="Audited workspace files"
+              className="flex flex-wrap items-center gap-1.5"
+            >
+              {files.map((file, idx) => {
+                const selected = idx === activeFileIndex;
+                const fileCount = summaryByPath.get(file.filePath)?.totalFindings ?? 0;
+                return (
+                  <div
+                    key={`${file.filePath}:${idx}`}
+                    role="presentation"
+                    className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 font-mono text-xs transition-colors ${selected ? "border-[#F4B728]/60 bg-[#F4B728]/15 text-[#F4B728]" : "border-zinc-800 bg-[#0C0C0F] text-zinc-400 hover:text-zinc-200"}`}
                   >
-                    <span className="max-w-[180px] truncate">{file.filePath}</span>
-                    {fileCount > 0 && (
-                      <span className="rounded bg-rose-500/20 px-1 text-[10px] text-rose-200 tabular-nums">
-                        {fileCount}
-                      </span>
-                    )}
-                  </button>
-                  {files.length > 1 && (
                     <button
+                      id={`workspace-tab-${idx}`}
                       type="button"
-                      aria-label={`Remove ${file.filePath} from workspace`}
-                      onClick={() => onRemoveFileIndex(idx)}
-                      className="rounded p-0.5 text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200"
+                      role="tab"
+                      aria-selected={selected}
+                      aria-controls="workspace-editor-panel"
+                      onClick={() => onSelectFileIndex(idx)}
+                      className="inline-flex items-center gap-1.5 text-left"
                     >
-                      <X className="h-3 w-3" />
+                      <span className="max-w-[180px] truncate">{file.filePath}</span>
+                      {fileCount > 0 && (
+                        <span className="rounded bg-rose-500/20 px-1 text-[10px] text-rose-200 tabular-nums">
+                          {fileCount}
+                        </span>
+                      )}
                     </button>
-                  )}
-                </div>
-              );
-            })}
+                    {files.length > 1 && (
+                      <button
+                        type="button"
+                        aria-label={`Remove ${file.filePath} from workspace`}
+                        onClick={() => onRemoveFileIndex(idx)}
+                        className="rounded p-0.5 text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200"
+                      >
+                        <X className="h-3 w-3" />
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
             <button
               type="button"
+              aria-label="Add blank file to workspace"
               onClick={onAddBlankFile}
               className="inline-flex items-center gap-1 rounded-md border border-dashed border-zinc-700 bg-[#0C0C0F] px-2 py-1 font-mono text-[11px] text-zinc-400 hover:border-[#F4B728]/50 hover:text-zinc-200"
             >
@@ -219,40 +227,46 @@ export function MultiFileWorkspace({
           )}
         </div>
 
-        <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <span className="font-mono text-xs font-semibold text-[#F4B728]">
-              {activeFile.filePath}
-            </span>
-            <span className="font-mono text-[11px] text-zinc-500 tabular-nums">
-              ({activeLineCount} lines · comments filtered)
-            </span>
-          </div>
-          <div className="flex flex-wrap items-center gap-2 font-mono text-[11px]">
-            {partialCount > 0 && (
-              <span className="rounded border border-amber-500/30 bg-amber-500/10 px-2 py-0.5 text-amber-200">
-                {partialCount} Partial field-diffs
+        <div
+          id="workspace-editor-panel"
+          role="tabpanel"
+          aria-labelledby={`workspace-tab-${activeFileIndex}`}
+        >
+          <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <span className="font-mono text-xs font-semibold text-[#F4B728]">
+                {activeFile.filePath}
               </span>
-            )}
-            {hazardCount > 0 && (
-              <span className="rounded border border-rose-500/40 bg-rose-500/15 px-2 py-0.5 text-rose-200">
-                {hazardCount} Param hazards
+              <span className="font-mono text-[11px] text-zinc-500 tabular-nums">
+                ({activeLineCount} lines · comments filtered)
               </span>
-            )}
+            </div>
+            <div className="flex flex-wrap items-center gap-2 font-mono text-[11px]">
+              {partialCount > 0 && (
+                <span className="rounded border border-amber-500/30 bg-amber-500/10 px-2 py-0.5 text-amber-200">
+                  {partialCount} Partial field-diffs
+                </span>
+              )}
+              {hazardCount > 0 && (
+                <span className="rounded border border-rose-500/40 bg-rose-500/15 px-2 py-0.5 text-rose-200">
+                  {hazardCount} Param hazards
+                </span>
+              )}
+            </div>
           </div>
-        </div>
 
-        <LineNumberCodeEditor
-          ariaLabel="Legacy zcashd script or config source"
-          value={activeFile.sourceText}
-          onChange={onUpdateActiveSource}
-          rows={13}
-          findingLines={activeFileFindingLines}
-          highlightedLine={highlightedLine}
-          highlightSeq={highlightSeq}
-          onSelectLine={onSelectLine}
-          placeholder="Paste zcash-cli script, JSON-RPC curl batch, TypeScript/Python/Rust client code, or zcash.conf..."
-        />
+          <LineNumberCodeEditor
+            ariaLabel="Legacy zcashd script or config source"
+            value={activeFile.sourceText}
+            onChange={onUpdateActiveSource}
+            rows={13}
+            findingLines={activeFileFindingLines}
+            highlightedLine={highlightedLine}
+            highlightSeq={highlightSeq}
+            onSelectLine={onSelectLine}
+            placeholder="Paste script, RPC client code, or zcash.conf..."
+          />
+        </div>
       </div>
     </section>
   );

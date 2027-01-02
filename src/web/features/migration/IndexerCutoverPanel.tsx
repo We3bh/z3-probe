@@ -168,16 +168,24 @@ export function IndexerCutoverPanel({
   return (
     <section aria-label="ZIP-307 Indexer Cutover" className="space-y-4">
       <div className={`flex flex-wrap items-center justify-between gap-3 ${CARD} p-4`}>
-        <div className="flex flex-wrap items-center gap-2">
-          <Btn onClick={() => setSubMode("parity")} cls={tabCls(subMode === "parity")}>
+        <fieldset aria-label="Indexer cutover views" className="flex flex-wrap items-center gap-2">
+          <Btn
+            pressed={subMode === "parity"}
+            onClick={() => setSubMode("parity")}
+            cls={tabCls(subMode === "parity")}
+          >
             <Activity className="h-3.5 w-3.5" />
             ZIP-307 Parity
           </Btn>
-          <Btn onClick={() => setSubMode("translator")} cls={tabCls(subMode === "translator")}>
+          <Btn
+            pressed={subMode === "translator"}
+            onClick={() => setSubMode("translator")}
+            cls={tabCls(subMode === "translator")}
+          >
             <FileCode2 className="h-3.5 w-3.5" />
             zaino.toml Translator
           </Btn>
-        </div>
+        </fieldset>
 
         {subMode === "parity" ? (
           <div className="flex flex-wrap items-center gap-2">
@@ -227,23 +235,28 @@ export function IndexerCutoverPanel({
           <div
             className={`flex flex-wrap items-center justify-between gap-3 ${CARD} px-4 py-3 font-mono text-xs`}
           >
-            <div className="flex flex-wrap items-center gap-2">
+            <fieldset
+              aria-label="Indexer parity presets"
+              className="flex flex-wrap items-center gap-2"
+            >
               <Btn
+                pressed={presetId === "synced_ready"}
                 onClick={() => pickPreset("synced_ready")}
                 cls={chipCls(presetId === "synced_ready")}
               >
                 Synced Ready
               </Btn>
               <Btn
+                pressed={presetId === "tree_diverged"}
                 onClick={() => pickPreset("tree_diverged")}
                 cls={chipCls(presetId === "tree_diverged")}
               >
                 Tree Root Diverged
               </Btn>
-              <Btn onClick={() => setShowJson((v) => !v)} cls={chipCls(false)}>
+              <Btn pressed={showJson} onClick={() => setShowJson((v) => !v)} cls={chipCls(false)}>
                 {showJson ? "Hide JSON" : "Paste JSON"}
               </Btn>
-            </div>
+            </fieldset>
             <div className="flex flex-wrap items-center gap-2.5">
               <span className={`rounded-full border px-2.5 py-0.5 font-semibold ${verdictCls}`}>
                 {verdictLabel}

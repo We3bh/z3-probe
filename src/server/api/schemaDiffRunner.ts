@@ -108,7 +108,7 @@ export function sanitizeSchemaDiffError(error: unknown): string {
     .replace(/__cookie__:[A-Za-z0-9+/=_-]+/g, "__cookie__:[REDACTED_COOKIE]")
     .replace(/AGE-SECRET-KEY-1[A-Za-z0-9]+/gi, "[REDACTED_AGE_KEY]")
     .replace(
-      /\b(rpcpassword|password|pwhash|secret|token)\s*([:=])\s*[^\s,;'"&]+/gi,
+      /\b(rpcpassword|password|pwhash|secret|token)(["']?\s*[:=]\s*["']?)[^\s,;'"&]+/gi,
       "$1$2[REDACTED_SECRET]",
     )
     .trim();

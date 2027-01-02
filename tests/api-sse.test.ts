@@ -14,6 +14,7 @@ import * as grpc from "@grpc/grpc-js";
 import * as protoLoader from "@grpc/proto-loader";
 import { SSEStreamingApi } from "hono/streaming";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { resolveConfig } from "../src/server/api/requestSchemas.ts";
 import { createCockpitAppWithHandle } from "../src/server/api/routes.ts";
 import { BundleSanitizer } from "../src/server/bundle/bundleSanitizer.ts";
 import {
@@ -38,6 +39,7 @@ function buildTestDeps(opts?: {
   rateLimitPostMax?: number;
   trustProxy?: boolean;
   staticDir?: string;
+  cockpitVersion?: string;
   smokeTestClients?: {
     zebra?: ZebraRpcClient;
     zaino?: ZainoGrpcClient;
@@ -57,7 +59,10 @@ function buildTestDeps(opts?: {
     publicDemoMode: opts?.publicReadonlyDemo,
   });
   const analyzer = new MigrationAnalyzer();
-  const sanitizer = new BundleSanitizer({ redactNetworkAddresses: true });
+  const sanitizer = new BundleSanitizer({
+    redactNetworkAddresses: true,
+    ...(opts?.cockpitVersion ? { cockpitVersion: opts.cockpitVersion } : {}),
+  });
 
   const handle = createCockpitAppWithHandle({
     store,
@@ -257,6 +262,52 @@ describe("Hono API Routes, Security Headers, Target Pinning & Rate Limiting", ()
     expect(tooLargeRes.status).toBe(413);
     assertSecurityHeaders(tooLargeRes, true);
 
+    const diagTooLargeRes = await app.request("/api/v1/diagnostics/bundle", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ configs: { a: "x".repeat(512) } }),
+    });
+    expect(diagTooLargeRes.status).toBe(413);
+    assertSecurityHeaders(diagTooLargeRes, true);
+
+    const diagSsrfRes = await app.request("/api/v1/diagnostics/bundle", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        configs: { a: "x" },
+        targetUrl: "http://169.254.169.254",
+      }),
+    });
+    expect(diagSsrfRes.status).toBe(403);
+    assertSecurityHeaders(diagSsrfRes, true);
+    expect(((await diagSsrfRes.json()) as { code: string }).code).toBe("SSRF_TARGET_FORBIDDEN");
+
+    const diagZainoUrlRes = await app.request("/api/v1/diagnostics/bundle", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        configs: { a: "x" },
+        zainoUrl: "http://169.254.169.254",
+      }),
+    });
+    expect(diagZainoUrlRes.status).toBe(403);
+    assertSecurityHeaders(diagZainoUrlRes, true);
+    expect(((await diagZainoUrlRes.json()) as { code: string }).code).toBe("SSRF_TARGET_FORBIDDEN");
+
+    const diagZainoQueryRes = await app.request(
+      "/api/v1/diagnostics/bundle?zainoUrl=http://169.254.169.254",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ configs: { a: "x" } }),
+      },
+    );
+    expect(diagZainoQueryRes.status).toBe(403);
+    assertSecurityHeaders(diagZainoQueryRes, true);
+    expect(((await diagZainoQueryRes.json()) as { code: string }).code).toBe(
+      "SSRF_TARGET_FORBIDDEN",
+    );
+
     const notFoundRes = await app.request("/api/v1/does-not-exist");
     expect(notFoundRes.status).toBe(404);
     assertSecurityHeaders(notFoundRes, true);
@@ -401,6 +452,100 @@ describe("Hono API Routes, Security Headers, Target Pinning & Rate Limiting", ()
       }),
     });
     expect(badBundleRes.status).toBe(400);
+
+    // Identical behavior on documented /api/v1/diagnostics/bundle route
+    const diagRes = await app.request("/api/v1/diagnostics/bundle", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        configFiles: [
+          { name: "zebrad.toml", content: "rpcpassword=secret123\npeer=198.51.100.7:8233" },
+        ],
+        redactNetworkAddresses: false,
+      }),
+    });
+    expect(diagRes.status).toBe(200);
+    assertSecurityHeaders(diagRes, true);
+    const diagJson = (await diagRes.json()) as {
+      ipAddressesRedacted: boolean;
+      sanitizedConfigs: Record<string, string>;
+    };
+    expect(diagJson.ipAddressesRedacted).toBe(false);
+    expect(diagJson.sanitizedConfigs["zebrad.toml"]).not.toContain("secret123");
+    expect(diagJson.sanitizedConfigs["zebrad.toml"]).toContain("198.51.100.7");
+    expect(JSON.stringify(store.latest())).toBe(latestBefore);
+
+    const badDiagRes = await app.request("/api/v1/diagnostics/bundle", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        configFiles: [{ name: "../etc/passwd", content: "x" }],
+      }),
+    });
+    expect(badDiagRes.status).toBe(400);
+
+    const extraConfigFieldRes = await app.request("/api/v1/diagnostics/bundle", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        configFiles: [{ name: "zebrad.toml", content: "x=1", targetUrl: "http://169.254.169.254" }],
+      }),
+    });
+    expect(extraConfigFieldRes.status).toBe(400);
+    assertSecurityHeaders(extraConfigFieldRes, true);
+    expect(((await extraConfigFieldRes.json()) as { code: string }).code).toBe("VALIDATION_ERROR");
+
+    const extraAliasFieldRes = await app.request("/api/v1/bundle", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        configFiles: [{ name: "zebrad.toml", content: "x=1", extraKey: "unexpected" }],
+      }),
+    });
+    expect(extraAliasFieldRes.status).toBe(400);
+    expect(((await extraAliasFieldRes.json()) as { code: string }).code).toBe("VALIDATION_ERROR");
+  });
+
+  it("preserves deps.sanitizer cockpitVersion when redactNetworkAddresses overrides default", async () => {
+    const { app } = buildTestDeps({ cockpitVersion: "0.5.0-custom" });
+
+    const overrideRes = await app.request("/api/v1/diagnostics/bundle", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        configFiles: [
+          { name: "zebrad.toml", content: "rpcpassword=secret123\npeer=198.51.100.7:8233" },
+        ],
+        redactNetworkAddresses: false,
+      }),
+    });
+    expect(overrideRes.status).toBe(200);
+    const overrideJson = (await overrideRes.json()) as {
+      cockpitVersion: string;
+      ipAddressesRedacted: boolean;
+      sanitizedConfigs: Record<string, string>;
+    };
+    expect(overrideJson.cockpitVersion).toBe("0.5.0-custom");
+    expect(overrideJson.ipAddressesRedacted).toBe(false);
+    expect(overrideJson.sanitizedConfigs["zebrad.toml"]).toContain("198.51.100.7");
+    expect(overrideJson.sanitizedConfigs["zebrad.toml"]).not.toContain("secret123");
+
+    const defaultRes = await app.request("/api/v1/diagnostics/bundle", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        configFiles: [{ name: "zebrad.toml", content: "peer=198.51.100.7:8233" }],
+      }),
+    });
+    expect(defaultRes.status).toBe(200);
+    const defaultJson = (await defaultRes.json()) as {
+      cockpitVersion: string;
+      ipAddressesRedacted: boolean;
+      sanitizedConfigs: Record<string, string>;
+    };
+    expect(defaultJson.cockpitVersion).toBe("0.5.0-custom");
+    expect(defaultJson.ipAddressesRedacted).toBe(true);
+    expect(defaultJson.sanitizedConfigs["zebrad.toml"]).not.toContain("198.51.100.7");
   });
 
   it("streams SSE initial snapshot, live snapshots, heartbeats, enforces maxSseClients cap, and releases slots on abort", async () => {
@@ -503,31 +648,137 @@ describe("Hono API Routes, Security Headers, Target Pinning & Rate Limiting", ()
       body: JSON.stringify({ sourceText: "getblockchaininfo" }),
     });
     expect(p2.status).toBe(429);
+
+    // Spoofing a new leftmost IP in X-Forwarded-For must NOT bypass the 203.0.113.10 rate limit
+    const spoofedGet = await app.request("/api/v1/health", {
+      headers: { "x-forwarded-for": "198.51.100.99, 203.0.113.10" },
+    });
+    expect(spoofedGet.status).toBe(429);
   });
 
   it("serves static dist/web with SPA fallback and blocks path traversal", async () => {
     tempDir = await mkdtemp(path.join(os.tmpdir(), "z3-static-"));
     await mkdir(path.join(tempDir, "assets"), { recursive: true });
+    await mkdir(path.join(tempDir, ".git"), { recursive: true });
     await writeFile(path.join(tempDir, "index.html"), "<html><body>z3-probe</body></html>", "utf8");
     await writeFile(path.join(tempDir, "assets/app.js"), "console.log('ok');", "utf8");
+    await writeFile(path.join(tempDir, "assets/app-AbCd1234.js"), "console.log('hashed');", "utf8");
+    await writeFile(path.join(tempDir, ".env"), "DOTFILE_GUARD_CHECK=1\n", "utf8");
+    await writeFile(path.join(tempDir, ".git/config"), "[core]\n\tbare = false\n", "utf8");
+    await writeFile(path.join(tempDir, "assets/.hidden"), "hidden=1\n", "utf8");
 
     const { app } = buildTestDeps({ staticDir: tempDir });
 
     const rootRes = await app.request("/");
     expect(rootRes.status).toBe(200);
     assertSecurityHeaders(rootRes, false);
+    expect(rootRes.headers.get("Cache-Control")).toBe("no-cache");
+    const rootEtag = rootRes.headers.get("ETag");
+    expect(rootEtag).toMatch(/^W\/"[0-9a-f]+-[0-9a-f]+"$/);
     expect(await rootRes.text()).toContain("z3-probe");
+
+    const root304 = await app.request("/", {
+      headers: { "If-None-Match": rootEtag! },
+    });
+    expect(root304.status).toBe(304);
+    expect(root304.headers.get("Content-Length")).toBeNull();
+    expect(root304.headers.get("Cache-Control")).toBe("no-cache");
+    expect(root304.headers.get("ETag")).toBe(rootEtag);
+    assertSecurityHeaders(root304, false);
+    expect(await root304.text()).toBe("");
 
     const assetRes = await app.request("/assets/app.js");
     expect(assetRes.status).toBe(200);
     expect(assetRes.headers.get("Content-Type")).toContain("javascript");
+    expect(assetRes.headers.get("Cache-Control")).toBe("no-cache");
+
+    const hashedAssetRes = await app.request("/assets/app-AbCd1234.js");
+    expect(hashedAssetRes.status).toBe(200);
+    expect(hashedAssetRes.headers.get("Content-Type")).toContain("javascript");
+    expect(hashedAssetRes.headers.get("Cache-Control")).toBe("public, max-age=31536000, immutable");
+    const hashedEtag = hashedAssetRes.headers.get("ETag");
+    expect(hashedEtag).toMatch(/^W\/"[0-9a-f]+-[0-9a-f]+"$/);
+
+    const hashed304Wildcard = await app.request("/assets/app-AbCd1234.js", {
+      headers: { "If-None-Match": "*" },
+    });
+    expect(hashed304Wildcard.status).toBe(304);
+    expect(hashed304Wildcard.headers.get("Content-Length")).toBeNull();
 
     const spaRes = await app.request("/migration/verifier");
     expect(spaRes.status).toBe(200);
+    expect(spaRes.headers.get("Cache-Control")).toBe("no-cache");
     expect(await spaRes.text()).toContain("z3-probe");
 
     const missingAssetRes = await app.request("/assets/missing.js");
     expect(missingAssetRes.status).toBe(404);
+
+    // Dotfiles and dot-prefixed segments must return 404 (never served directly or via SPA fallback)
+    for (const dotPath of [
+      "/.env",
+      "/.git/config",
+      "/assets/.hidden",
+      "/missing/.env",
+      "/.well-known/security.txt",
+    ]) {
+      const dotGet = await app.request(dotPath);
+      expect(dotGet.status).toBe(404);
+      assertSecurityHeaders(dotGet, false);
+      const dotBody = await dotGet.text();
+      expect(dotBody).not.toContain("DOTFILE_GUARD_CHECK");
+      expect(dotBody).not.toContain("z3-probe");
+      const dotHead = await app.request(dotPath, { method: "HEAD" });
+      expect(dotHead.status).toBe(404);
+      assertSecurityHeaders(dotHead, false);
+      expect(await dotHead.text()).toBe("");
+    }
+    const encodedDotRes = await app.request("/%2eenv");
+    expect(encodedDotRes.status).toBe(400);
+
+    // HEAD requests on hashed assets (200 & 304) and SPA fallback routes (200 & 304)
+    const headHashedRes = await app.request("/assets/app-AbCd1234.js", { method: "HEAD" });
+    expect(headHashedRes.status).toBe(200);
+    expect(headHashedRes.headers.get("Cache-Control")).toBe("public, max-age=31536000, immutable");
+    expect(headHashedRes.headers.get("Content-Type")).toContain("javascript");
+    expect(headHashedRes.headers.get("Content-Length")).toBe(
+      String(Buffer.byteLength("console.log('hashed');")),
+    );
+    expect(await headHashedRes.text()).toBe("");
+
+    const headHashed304 = await app.request("/assets/app-AbCd1234.js", {
+      method: "HEAD",
+      headers: { "If-None-Match": hashedEtag! },
+    });
+    expect(headHashed304.status).toBe(304);
+    expect(headHashed304.headers.get("Content-Length")).toBeNull();
+    expect(await headHashed304.text()).toBe("");
+
+    const headSpaRes = await app.request("/migration/verifier", { method: "HEAD" });
+    expect(headSpaRes.status).toBe(200);
+    expect(headSpaRes.headers.get("Cache-Control")).toBe("no-cache");
+    expect(headSpaRes.headers.get("Content-Type")).toContain("text/html");
+    expect(await headSpaRes.text()).toBe("");
+
+    const exactApi404 = await app.request("/api");
+    expect(exactApi404.status).toBe(404);
+    assertSecurityHeaders(exactApi404, true);
+
+    const headRootRes = await app.request("/", { method: "HEAD" });
+    expect(headRootRes.status).toBe(200);
+    expect(headRootRes.headers.get("Content-Length")).toBe(
+      String(Buffer.byteLength("<html><body>z3-probe</body></html>")),
+    );
+    expect(await headRootRes.text()).toBe("");
+
+    const headMissingJs = await app.request("/missing.js", { method: "HEAD" });
+    expect(headMissingJs.status).toBe(404);
+    expect(await headMissingJs.text()).toBe("");
+
+    const spa304Res = await app.request("/migration/verifier", {
+      headers: { "If-None-Match": rootEtag! },
+    });
+    expect(spa304Res.status).toBe(304);
+    expect(spa304Res.headers.get("Content-Length")).toBeNull();
 
     const traversalRes = await app.request("/assets/..%5cpackage.json");
     expect(traversalRes.status).toBe(400);
@@ -708,6 +959,42 @@ describe("Hono API Routes, Security Headers, Target Pinning & Rate Limiting", ()
         if (saved[k] === undefined) delete process.env[k];
         else process.env[k] = saved[k];
       }
+    }
+  });
+
+  it("parses TRUSTED_PROXIES and TRUSTED_PROXY_HOPS in resolveConfig()", () => {
+    const prevProxies = process.env.TRUSTED_PROXIES;
+    const prevHops = process.env.TRUSTED_PROXY_HOPS;
+    try {
+      process.env.TRUSTED_PROXIES = " 10.0.0.0/8 , , 172.18.0.0/16 ";
+      process.env.TRUSTED_PROXY_HOPS = "2";
+      const validCfg = resolveConfig();
+      expect(validCfg.trustedProxies).toEqual(["10.0.0.0/8", "172.18.0.0/16"]);
+      expect(validCfg.trustedProxyHops).toBe(2);
+
+      process.env.TRUSTED_PROXIES = " , ";
+      for (const badHops of ["0", "-1", "1.5", "abc"]) {
+        process.env.TRUSTED_PROXY_HOPS = badHops;
+        const invalidCfg = resolveConfig();
+        expect(invalidCfg.trustedProxies).toBeUndefined();
+        expect(invalidCfg.trustedProxyHops).toBeUndefined();
+      }
+
+      const explicitCfg = resolveConfig({
+        trustedProxies: [" 192.168.1.1 ", ""],
+        trustedProxyHops: 3,
+      });
+      expect(explicitCfg.trustedProxies).toEqual(["192.168.1.1"]);
+      expect(explicitCfg.trustedProxyHops).toBe(3);
+
+      process.env.TRUSTED_PROXY_HOPS = "4";
+      const invalidExplicitHops = resolveConfig({ trustedProxyHops: 0 });
+      expect(invalidExplicitHops.trustedProxyHops).toBe(4);
+    } finally {
+      if (prevProxies === undefined) delete process.env.TRUSTED_PROXIES;
+      else process.env.TRUSTED_PROXIES = prevProxies;
+      if (prevHops === undefined) delete process.env.TRUSTED_PROXY_HOPS;
+      else process.env.TRUSTED_PROXY_HOPS = prevHops;
     }
   });
 
@@ -900,6 +1187,75 @@ describe("Hono API Routes, Security Headers, Target Pinning & Rate Limiting", ()
     } finally {
       await started.shutdown("SIGTERM");
       await Promise.all([grpcServer.close(), rpcServer.close()]);
+      for (const k of keys) {
+        if (saved[k] === undefined) delete process.env[k];
+        else process.env[k] = saved[k];
+      }
+    }
+  });
+
+  it("wires ZAINO_USE_TLS=true into ZainoGrpcClient inside startCockpitServer()", async () => {
+    const zainoFixture = JSON.parse(
+      await readFile(path.resolve(process.cwd(), "tests/fixtures/z3-zaino-grpc.json"), "utf8"),
+    ) as {
+      grpc: {
+        GetLightdInfo: Record<string, unknown>;
+        GetLatestBlock: Record<string, unknown>;
+      };
+    };
+
+    const grpcServer = await startMockZainoGrpcServer({
+      GetLightdInfo: (_call, cb) => cb(null, zainoFixture.grpc.GetLightdInfo),
+      GetLatestBlock: (_call, cb) => cb(null, zainoFixture.grpc.GetLatestBlock),
+    });
+
+    const keys = [
+      "COCKPIT_HOST",
+      "COCKPIT_PORT",
+      "DEMO_MODE",
+      "PUBLIC_READONLY_DEMO",
+      "ZEBRA_RPC_URL",
+      "ZALLET_RPC_URL",
+      "ZAINO_GRPC_TARGET",
+      "ZAINO_USE_TLS",
+    ] as const;
+    const saved = Object.fromEntries(keys.map((k) => [k, process.env[k]])) as Record<
+      (typeof keys)[number],
+      string | undefined
+    >;
+
+    for (const k of keys) delete process.env[k];
+    process.env.COCKPIT_HOST = "127.0.0.1";
+    process.env.COCKPIT_PORT = "0";
+    process.env.DEMO_MODE = "false";
+    process.env.PUBLIC_READONLY_DEMO = "false";
+    process.env.ZEBRA_RPC_URL = "";
+    process.env.ZALLET_RPC_URL = "";
+    process.env.ZAINO_GRPC_TARGET = grpcServer.target;
+    process.env.ZAINO_USE_TLS = "true";
+
+    const started = startCockpitServer({ registerSignalHandlers: false });
+    try {
+      await new Promise<void>((resolve) => {
+        if (started.server.listening) resolve();
+        else started.server.once("listening", () => resolve());
+      });
+
+      const addr = started.server.address();
+      if (!addr || typeof addr === "string") {
+        throw new Error("Expected numeric listening port");
+      }
+      const res = await fetch(`http://127.0.0.1:${addr.port}/api/v1/health`);
+      expect(res.status).toBe(200);
+      const snap = (await res.json()) as {
+        zaino: { connectivity: string; errorMessage?: string };
+      };
+      // Against an insecure mock gRPC server, TLS mode must fail handshake -> offline
+      expect(snap.zaino.connectivity).toBe("offline");
+      expect(snap.zaino.errorMessage).toBeTruthy();
+    } finally {
+      await started.shutdown("SIGTERM");
+      await grpcServer.close();
       for (const k of keys) {
         if (saved[k] === undefined) delete process.env[k];
         else process.env[k] = saved[k];
